@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">DriveSync</string>
+    <string name="title_settings">DriveSync Sozlamalari</string>
+    <string name="label_folder">Ovozli xabarlar papkasi:</string>
+    <string name="btn_select_folder">Papkani tanlash</string>
+    <string name="no_folder_selected">Papka tanlanmagan</string>
+
+    <string name="label_telegram">Telegram Sozlamalari</string>
+    <string name="hint_bot_token">Telegram Bot Token (masalan: 123456:ABC-DEF...)</string>
+    <string name="hint_chat_id">Telegram Chat ID (masalan: 987654321)</string>
+
+    <string name="label_google_drive">Google Drive Sozlamalari</string>
+    <string name="hint_drive_url">Google Apps Script Web App URL</string>
+
+    <string name="label_interval">Skanerlash intervali (daqiqa):</string>
+    <string name="btn_save">Sozlamalarni saqlash</string>
+    <string name="btn_sync_now">Hozir tekshirish va yuborish</string>
+    <string name="btn_start_service">Avtomatik xizmatni yoqish</string>
+    <string name="btn_stop_service">Xizmatni to\'xtatish</string>
+    <string name="status_service_running">Xizmat faol: Har %d daqiqada yangi .m4a fayllar skanerlanmoqda</string>
+    <string name="status_service_stopped">Xizmat to\'xtatilgan</string>
+</resources>
