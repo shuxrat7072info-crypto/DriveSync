@@ -49,12 +49,19 @@ class FileScanner(private val context: Context) {
 
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
         val dayFormat = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
+        val filterStart = prefManager.filterStartDateMillis
 
         for (file in m4aFiles) {
             val fileName = file.name ?: continue
             val fileSize = file.length()
+            val fileModified = file.lastModified()
 
-            // Agar bu fayl avval muvaffaqiyatli yuklangan bo'lsa, o'tkazib yuboramiz
+            // 1. Agar foydalanuvchi ma'lum sanadan boshlashni tanlagan bo'lsa, undan oldingilarini o'tkazib yuboramiz
+            if (filterStart > 0L && fileModified < filterStart) {
+                continue
+            }
+
+            // 2. Agar bu fayl avval muvaffaqiyatli yuklangan bo'lsa, o'tkazib yuboramiz
             if (prefManager.isFileSynced(fileName, fileSize)) {
                 continue
             }
@@ -77,7 +84,7 @@ class FileScanner(private val context: Context) {
 
                 // 1. Telegram Botga yuborish
                 if (prefManager.botToken.isNotBlank() && prefManager.chatId.isNotBlank()) {
-                    val fileDate = Date(file.lastModified())
+                    val fileDate = Date(fileModified)
                     val dateDayStr = dayFormat.format(fileDate)
 
                     var threadId: Int? = null

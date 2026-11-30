@@ -2,10 +2,10 @@ package com.drivesync.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.DatePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +20,7 @@ import com.drivesync.app.databinding.ActivityMainBinding
 import com.drivesync.app.service.AudioSyncForegroundService
 import com.drivesync.app.utils.FileScanner
 import com.drivesync.app.utils.PrefManager
+import java.util.Calendar
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -32,7 +33,6 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri != null) {
-            // Ruxsatni doimiy saqlash
             val takeFlags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION
             contentResolver.takePersistableUriPermission(uri, takeFlags)
 
@@ -76,6 +76,7 @@ class MainActivity : AppCompatActivity() {
         binding.etChatId.setText(prefManager.chatId)
         binding.cbEnableTopics.isChecked = prefManager.enableTopics
         binding.etDriveUrl.setText(prefManager.driveUrl)
+        binding.tvSelectedDate.text = "Tanlangan sana: ${prefManager.filterStartDateStr}"
 
         if (prefManager.folderUri.isNotEmpty()) {
             val uri = Uri.parse(prefManager.folderUri)
@@ -92,21 +93,39 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvLastSync.text = "Oxirgi skanerlash: ${prefManager.lastSyncTime}"
 
+        // Papka tanlash
         binding.btnSelectFolder.setOnClickListener {
             selectFolderLauncher.launch(null)
         }
 
+        // Sana tanlash (Kalendar dialogi)
+        binding.btnSelectDate.setOnClickListener {
+            showDatePicker()
+        }
+
+        // Sanani tozalash (barcha fayllar)
+        binding.btnClearDate.setOnClickListener {
+            prefManager.filterStartDateMillis = 0L
+            prefManager.filterStartDateStr = "Barcha sanalar (cheklovsiz)"
+            binding.tvSelectedDate.text = "Tanlangan sana: Barcha sanalar (cheklovsiz)"
+            log("Sana filtri olib tashlandi: barcha sanadagi ovozlar yuboriladi.")
+            Toast.makeText(this, "Barcha sanalar tanlandi!", Toast.LENGTH_SHORT).show()
+        }
+
+        // Sozlamalarni saqlash
         binding.btnSave.setOnClickListener {
             saveSettings()
             Toast.makeText(this, "Sozlamalar saqlandi!", Toast.LENGTH_SHORT).show()
             log("Sozlamalar yangilandi va saqlandi.")
         }
 
+        // Test Sync
         binding.btnSyncNow.setOnClickListener {
             saveSettings()
             runManualSync()
         }
 
+        // Xizmatni yoqish/o'chirish
         binding.btnToggleService.setOnClickListener {
             saveSettings()
             if (prefManager.isServiceRunning) {
@@ -115,6 +134,37 @@ class MainActivity : AppCompatActivity() {
                 startSyncService()
             }
         }
+    }
+
+    private fun showDatePicker() {
+        val calendar = Calendar.getInstance()
+        if (prefManager.filterStartDateMillis > 0L) {
+            calendar.timeInMillis = prefManager.filterStartDateMillis
+        }
+
+        val year = calendar.get(Calendar.YEAR)
+        val month = calendar.get(Calendar.MONTH)
+        val day = calendar.get(Calendar.DAY_OF_MONTH)
+
+        DatePickerDialog(this, { _, selectedYear, selectedMonth, selectedDay ->
+            val selectedCalendar = Calendar.getInstance().apply {
+                set(Calendar.YEAR, selectedYear)
+                set(Calendar.MONTH, selectedMonth)
+                set(Calendar.DAY_OF_MONTH, selectedDay)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+
+            val dateStr = String.format("%02d.%02d.%04d", selectedDay, selectedMonth + 1, selectedYear)
+            prefManager.filterStartDateMillis = selectedCalendar.timeInMillis
+            prefManager.filterStartDateStr = "$dateStr dan boshlab"
+
+            binding.tvSelectedDate.text = "Tanlangan sana: $dateStr dan boshlab"
+            log("Sinxronizatsiya filtri: $dateStr dan keyingi fayllar yuboriladi.")
+            Toast.makeText(this, "Tanlandi: $dateStr dan boshlab", Toast.LENGTH_SHORT).show()
+        }, year, month, day).show()
     }
 
     private fun saveSettings() {

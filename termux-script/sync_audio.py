@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 DriveSync - Samsung telefonlari uchun Termux orqali avtomatik ovozli xabarlar sinxronizatori.
-Ushbu skript har 10-15 daqiqada telefondagi papkani tekshiradi va yangi .m4a fayllarni
-Telegram Bot (kunlik Topic ochgan holda) va Google Drivega yuboradi.
+Ushbu skript har 10-15 daqiqada telefondagi papkani tekshiradi va belgilangan sanadan
+boshlab yangi .m4a fayllarni Telegram Bot (Topic ochgan holda) va Google Drivega yuboradi.
 """
 
 import os
@@ -14,12 +14,13 @@ import requests
 from datetime import datetime
 
 # ================= SOZLAMALAR =================
-FOLDER_PATH = "/sdcard/Recordings/Voice Recorder"  # yoki /sdcard/Recordings/Call
+FOLDER_PATH = "/sdcard/Recordings/Voice Recorder"
 BOT_TOKEN = "SIZNING_BOT_TOKENINGIZ"
-CHAT_ID = "SIZNING_CHAT_IDINGIZ"  # Guruh ID si: -100... bilan boshlanishi kerak
-ENABLE_TOPICS = True              # Har kun uchun sana bilan Topic ochish (Forum guruhi kerak)
+CHAT_ID = "SIZNING_CHAT_IDINGIZ"     # Guruh ID si: -100... bilan boshlanadi
+ENABLE_TOPICS = True                 # Kunlik sana bilan Topic ochish (Forum guruhi)
+START_DATE = "2026-12-01"            # Qaysi sanadan boshlab yuborilsin (YYYY-MM-DD formatida, bo'sh bo'lsa cheklovsiz)
 DRIVE_WEBAPP_URL = "SIZNING_GOOGLE_SCRIPT_WEBAPP_URL"
-INTERVAL_SECONDS = 600            # 10 daqiqa = 600 soniya
+INTERVAL_SECONDS = 600               # 10 daqiqa = 600 soniya
 STATE_FILE = "synced_files.json"
 TOPICS_FILE = "topics_cache.json"
 # ===============================================
@@ -126,6 +127,13 @@ def scan_and_upload():
         print(f"[Xato] Papka topilmadi: {FOLDER_PATH}")
         return
 
+    start_timestamp = 0
+    if START_DATE and START_DATE.strip():
+        try:
+            start_timestamp = datetime.strptime(START_DATE.strip(), "%Y-%m-%d").timestamp()
+        except Exception:
+            start_timestamp = 0
+
     synced = set(load_json(STATE_FILE, []))
     files = [f for f in os.listdir(FOLDER_PATH) if f.lower().endswith(".m4a")]
     files.sort(key=lambda x: os.path.getmtime(os.path.join(FOLDER_PATH, x)))
@@ -135,8 +143,12 @@ def scan_and_upload():
         file_path = os.path.join(FOLDER_PATH, file_name)
         file_size = os.path.getsize(file_path)
         file_mtime = os.path.getmtime(file_path)
-        file_id = f"{file_name}_{file_size}"
 
+        # Sanani tekshirish
+        if start_timestamp > 0 and file_mtime < start_timestamp:
+            continue
+
+        file_id = f"{file_name}_{file_size}"
         if file_id in synced:
             continue
 
@@ -156,8 +168,10 @@ def scan_and_upload():
 
 def main():
     print("=" * 55)
-    print(" DriveSync - Ovozli Xabarlar va Kunlik Topic Sinxronizatori")
+    print(" DriveSync - Ovozli Xabarlar Sinxronizatori")
     print(f" Papka: {FOLDER_PATH}")
+    if START_DATE:
+        print(f" Boshlanish sanasi: {START_DATE} dan keyingi fayllar")
     print("=" * 55)
 
     while True:
