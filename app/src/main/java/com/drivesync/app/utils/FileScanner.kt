@@ -9,6 +9,7 @@ import com.drivesync.app.network.GoogleDriveUploader
 import com.drivesync.app.network.TelegramUploader
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -22,7 +23,7 @@ class FileScanner(private val context: Context) {
         val uri: Uri,
         val name: String,
         val size: Long,
-        val lastModified: Long
+        var lastModified: Long
     )
 
     data class ScanResult(
@@ -31,6 +32,47 @@ class FileScanner(private val context: Context) {
         val failedCount: Int,
         val message: String
     )
+
+    /**
+     * Samsung qo'ng'iroq yozuvlari nomidan yoki metadata'sidan aniq sanani aniqlash.
+     * Masalan: "Ali_+998901234567_261130_142015.m4a" yoki "Call_20261130_120000.m4a"
+     */
+    private fun resolveTimestamp(fileName: String, metaTime: Long): Long {
+        // 1. Fayl nomidan YYYYMMDD (masalan: 20261130) ni qidirish
+        try {
+            val regexFull = Regex("""(?<!\d)(202\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)""")
+            val matchFull = regexFull.find(fileName)
+            if (matchFull != null) {
+                val (y, m, d) = matchFull.destructured
+                val cal = Calendar.getInstance().apply {
+                    set(y.toInt(), m.toInt() - 1, d.toInt(), 12, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return cal.timeInMillis
+            }
+
+            // 2. Fayl nomidan YYMMDD (Samsung standart: _261130_ yoki nom_261130_) ni qidirish
+            val regexShort = Regex("""[_\s-](2\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\s-]""")
+            val matchShort = regexShort.find(fileName)
+            if (matchShort != null) {
+                val (y, m, d) = matchShort.destructured
+                val fullYear = 2000 + y.toInt()
+                val cal = Calendar.getInstance().apply {
+                    set(fullYear, m.toInt() - 1, d.toInt(), 12, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return cal.timeInMillis
+            }
+        } catch (e: Exception) {
+            Log.w("FileScanner", "Nomdan sana olishda xato: $fileName", e)
+        }
+
+        // 3. Agar nomda topilmasa, metadata vaqtidan foydalanish
+        if (metaTime in 1..99999999999L) {
+            return metaTime * 1000L // soniyada bo'lsa millisoniyaga o'tkazish
+        }
+        return metaTime
+    }
 
     fun scanAndSync(onProgress: ((String) -> Unit)? = null): ScanResult {
         return try {
@@ -45,9 +87,9 @@ class FileScanner(private val context: Context) {
             onProgress?.invoke("Papka tekshirilmoqda...")
 
             val audioList = ArrayList<AudioItem>()
-
-            // 1. TURBO TEZLIK: 10,000+ fayllarni ContentResolver orqali bir necha millisoniyada o'qish
             var usedFastCursor = false
+
+            // ContentResolver orqali tezkor indekslash
             try {
                 val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
@@ -74,9 +116,10 @@ class FileScanner(private val context: Context) {
                         }
 
                         val size = if (sizeCol != -1) cursor.getLong(sizeCol) else 0L
-                        val mod = if (modCol != -1) cursor.getLong(modCol) else 0L
-                        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        val rawMod = if (modCol != -1 && !cursor.isNull(modCol)) cursor.getLong(modCol) else 0L
+                        val mod = resolveTimestamp(name, rawMod)
 
+                        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         audioList.add(AudioItem(fileUri, name, size, mod))
                     }
                     usedFastCursor = true
@@ -85,7 +128,7 @@ class FileScanner(private val context: Context) {
                 Log.w("FileScanner", "Tezkor kursor xatosi, fallback ishlatiladi", e)
             }
 
-            // Fallback: agar tezkor kursor ishlamasa DocumentFile ishlatiladi
+            // Fallback: DocumentFile
             if (!usedFastCursor) {
                 val directory = DocumentFile.fromTreeUri(context, treeUri)
                 if (directory == null || !directory.exists()) {
@@ -98,7 +141,8 @@ class FileScanner(private val context: Context) {
                     val name = doc.name ?: continue
                     val lower = name.lowercase()
                     if (doc.isFile && (lower.endsWith(".m4a") || lower.endsWith(".mp3") || lower.endsWith(".amr"))) {
-                        audioList.add(AudioItem(doc.uri, name, doc.length(), doc.lastModified()))
+                        val mod = resolveTimestamp(name, doc.lastModified())
+                        audioList.add(AudioItem(doc.uri, name, doc.length(), mod))
                     }
                 }
             }
@@ -111,19 +155,26 @@ class FileScanner(private val context: Context) {
                 return ScanResult(0, 0, 0, msg)
             }
 
-            // Sanasi bo'yicha eskilaridan boshlab xotirada tezkor tartiblash
+            // Sanasi bo'yicha eskilaridan yangilariga qarab tartiblash
             audioList.sortBy { it.lastModified }
 
-            val filterStart = prefManager.filterStartDateMillis
-            val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
             val dayFormat = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
+            val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+
+            // Eng oxirgi faylning aniqlangan sanasini jurnalda ko'rsatish
+            val newestSample = audioList.lastOrNull()
+            if (newestSample != null) {
+                val sampleDateStr = if (newestSample.lastModified > 0L) dayFormat.format(Date(newestSample.lastModified)) else "Noma'lum"
+                onProgress?.invoke("Eng so'nggi audio: ${newestSample.name} (Sanasi: $sampleDateStr)")
+            }
+
+            val filterStart = prefManager.filterStartDateMillis
 
             var uploadedCount = 0
             var failedCount = 0
             var skippedOldCount = 0
             var skippedAlreadySynced = 0
 
-            // Tanlangan sanadan keyingi fayllar sonini bilish
             val eligibleFiles = audioList.filter {
                 if (filterStart > 0L && it.lastModified < filterStart) {
                     skippedOldCount++
@@ -136,7 +187,9 @@ class FileScanner(private val context: Context) {
                 }
             }
 
-            onProgress?.invoke("Eski sanadagi $skippedOldCount ta fayl o'tkazib yuborildi.")
+            if (skippedOldCount > 0) {
+                onProgress?.invoke("Eski sanadagi $skippedOldCount ta fayl o'tkazib yuborildi.")
+            }
             if (skippedAlreadySynced > 0) {
                 onProgress?.invoke("Oldin yuklangan $skippedAlreadySynced ta fayl o'tkazildi.")
             }
@@ -160,7 +213,7 @@ class FileScanner(private val context: Context) {
 
                 // Telegramga yuborish
                 if (prefManager.botToken.isNotBlank() && prefManager.chatId.isNotBlank()) {
-                    val fileDate = Date(file.lastModified)
+                    val fileDate = if (file.lastModified > 0L) Date(file.lastModified) else Date()
                     val dateDayStr = dayFormat.format(fileDate)
                     var threadId: Int? = null
 
