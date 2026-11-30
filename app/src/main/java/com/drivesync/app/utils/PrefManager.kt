@@ -12,12 +12,14 @@ class PrefManager(context: Context) {
         private const val PREF_NAME = "DriveSyncPrefs"
         private const val KEY_BOT_TOKEN = "bot_token"
         private const val KEY_CHAT_ID = "chat_id"
+        private const val KEY_ENABLE_TOPICS = "enable_topics"
         private const val KEY_DRIVE_URL = "drive_url"
         private const val KEY_FOLDER_URI = "folder_uri"
         private const val KEY_INTERVAL = "interval_minutes"
         private const val KEY_SERVICE_RUNNING = "is_service_running"
         private const val KEY_SYNCED_FILES = "synced_files_set"
         private const val KEY_LAST_SYNC = "last_sync_time"
+        private const val PREFIX_TOPIC = "topic_date_"
     }
 
     var botToken: String
@@ -27,6 +29,10 @@ class PrefManager(context: Context) {
     var chatId: String
         get() = prefs.getString(KEY_CHAT_ID, "") ?: ""
         set(value) = prefs.edit().putString(KEY_CHAT_ID, value.trim()).apply()
+
+    var enableTopics: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_TOPICS, false)
+        set(value) = prefs.edit().putBoolean(KEY_ENABLE_TOPICS, value).apply()
 
     var driveUrl: String
         get() = prefs.getString(KEY_DRIVE_URL, "") ?: ""
@@ -61,6 +67,14 @@ class PrefManager(context: Context) {
         val current = HashSet(getSyncedFiles())
         current.add("${fileName}_$fileLength")
         prefs.edit().putStringSet(KEY_SYNCED_FILES, current).apply()
+    }
+
+    fun getTopicIdForDate(dateStr: String): Int {
+        return prefs.getInt(PREFIX_TOPIC + dateStr, -1)
+    }
+
+    fun saveTopicIdForDate(dateStr: String, threadId: Int) {
+        prefs.edit().putInt(PREFIX_TOPIC + dateStr, threadId).apply()
     }
 
     fun isConfigured(): Boolean {

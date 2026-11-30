@@ -155,7 +155,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:hint="Telegram Chat ID (yoki shaxsiy kanal ID)">
+                    android:hint="Telegram Guruh/Kanal ID (masalan: -1001234567890)">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etChatId"
@@ -163,6 +163,23 @@
                         android:layout_height="wrap_content"
                         android:inputType="text" />
                 </com.google.android.material.textfield.TextInputLayout>
+
+                <!-- CheckBox for Automatic Date Topics -->
+                <com.google.android.material.checkbox.MaterialCheckBox
+                    android:id="@+id/cbEnableTopics"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Guruhda har kun uchun sana bilan Topic (Mavzu) ochish"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="32dp"
+                    android:text="* Guruhda Forum (Topics) yoqilgan va bot Admin bo'lishi kerak."
+                    android:textColor="@color/text_sub"
+                    android:textSize="11sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -192,7 +209,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Google Apps Script Web App URL (fayllarni to'g'ridan-to'g'ri Drive papkaga saqlash uchun):"
+                    android:text="Google Apps Script Web App URL:"
                     android:textColor="@color/text_sub"
                     android:textSize="12sp" />
 

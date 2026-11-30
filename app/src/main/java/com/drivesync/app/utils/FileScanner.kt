@@ -48,6 +48,7 @@ class FileScanner(private val context: Context) {
         onProgress?.invoke("Jami topilgan .m4a fayllar: ${m4aFiles.size}")
 
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+        val dayFormat = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
 
         for (file in m4aFiles) {
             val fileName = file.name ?: continue
@@ -58,7 +59,7 @@ class FileScanner(private val context: Context) {
                 continue
             }
 
-            onProgress?.invoke("Yangi fayl topildi: $fileName. Yuklanmoqda...")
+            onProgress?.invoke("Yangi fayl: $fileName. Yuklanmoqda...")
 
             try {
                 val fileBytes = context.contentResolver.openInputStream(file.uri)?.use {
@@ -76,8 +77,36 @@ class FileScanner(private val context: Context) {
 
                 // 1. Telegram Botga yuborish
                 if (prefManager.botToken.isNotBlank() && prefManager.chatId.isNotBlank()) {
+                    val fileDate = Date(file.lastModified())
+                    val dateDayStr = dayFormat.format(fileDate)
+
+                    var threadId: Int? = null
+
+                    // Agar guruh ichida kunlik Topic ochish yoqilgan bo'lsa:
+                    if (prefManager.enableTopics) {
+                        var cachedId = prefManager.getTopicIdForDate(dateDayStr)
+                        if (cachedId <= 0) {
+                            onProgress?.invoke("Guruhda '$dateDayStr' nomli yangi mavzu (Topic) ochilmoqda...")
+                            val topicRes = telegramUploader.createDateTopic(
+                                botToken = prefManager.botToken,
+                                chatId = prefManager.chatId,
+                                topicName = "📅 $dateDayStr"
+                            )
+                            if (topicRes.isSuccess) {
+                                cachedId = topicRes.getOrThrow()
+                                prefManager.saveTopicIdForDate(dateDayStr, cachedId)
+                                onProgress?.invoke("Mavzu ochildi (ID: $cachedId)")
+                            } else {
+                                Log.w("FileScanner", "Topic ochishda xato: ${topicRes.exceptionOrNull()?.message}")
+                            }
+                        }
+                        if (cachedId > 0) {
+                            threadId = cachedId
+                        }
+                    }
+
                     val caption = "🎙 Yangi ovozli xabar: $fileName\n" +
-                            "📅 Sana: ${dateFormat.format(Date(file.lastModified()))}\n" +
+                            "📅 Sana: ${dateFormat.format(fileDate)}\n" +
                             "📁 Hajmi: ${fileSize / 1024} KB"
 
                     val tgRes = telegramUploader.uploadAudio(
@@ -85,7 +114,8 @@ class FileScanner(private val context: Context) {
                         chatId = prefManager.chatId,
                         fileName = fileName,
                         inputStream = ByteArrayInputStream(fileBytes),
-                        caption = caption
+                        caption = caption,
+                        messageThreadId = threadId
                     )
                     if (tgRes.isFailure) {
                         Log.e("FileScanner", "Telegram xatoligi: ${tgRes.exceptionOrNull()?.message}")
@@ -106,7 +136,7 @@ class FileScanner(private val context: Context) {
                     }
                 }
 
-                // Agar ikkalasiga ham (yoki sozlanganlariga) muvaffaqiyatli yuklansa
+                // Agar ikkalasiga ham muvaffaqiyatli yuklansa
                 if (tgSuccess && driveSuccess) {
                     prefManager.markFileSynced(fileName, fileSize)
                     uploadedCount++

@@ -3,7 +3,7 @@
 """
 DriveSync - Samsung telefonlari uchun Termux orqali avtomatik ovozli xabarlar sinxronizatori.
 Ushbu skript har 10-15 daqiqada telefondagi papkani tekshiradi va yangi .m4a fayllarni
-Telegram Bot va Google Drivega yuboradi.
+Telegram Bot (kunlik Topic ochgan holda) va Google Drivega yuboradi.
 """
 
 import os
@@ -14,53 +14,79 @@ import requests
 from datetime import datetime
 
 # ================= SOZLAMALAR =================
-# 1. Telefondagi ovozli xabarlar saqlanadigan papka yo'li (Samsung diktofon yoki audio papkasi):
-FOLDER_PATH = "/sdcard/Recordings/Voice Recorder"  # yoki /sdcard/Recordings/Call yoki /sdcard/Music
-
-# 2. Telegram Bot sozlamalari:
-BOT_TOKEN = "SIZNING_BOT_TOKENINGIZ"  # @BotFather dan olingan
-CHAT_ID = "SIZNING_CHAT_IDINGIZ"      # Shaxsiy profilingiz yoki kanal ID si
-
-# 3. Google Drive sozlamalari (Google Apps Script Web App URL):
+FOLDER_PATH = "/sdcard/Recordings/Voice Recorder"  # yoki /sdcard/Recordings/Call
+BOT_TOKEN = "SIZNING_BOT_TOKENINGIZ"
+CHAT_ID = "SIZNING_CHAT_IDINGIZ"  # Guruh ID si: -100... bilan boshlanishi kerak
+ENABLE_TOPICS = True              # Har kun uchun sana bilan Topic ochish (Forum guruhi kerak)
 DRIVE_WEBAPP_URL = "SIZNING_GOOGLE_SCRIPT_WEBAPP_URL"
-
-# 4. Skanerlash oralig'i (soniyalarda, 10 daqiqa = 600, 15 daqiqa = 900):
-INTERVAL_SECONDS = 600
-
-# 5. Yuklangan fayllar bazasi:
+INTERVAL_SECONDS = 600            # 10 daqiqa = 600 soniya
 STATE_FILE = "synced_files.json"
+TOPICS_FILE = "topics_cache.json"
 # ===============================================
 
-def load_synced():
-    if os.path.exists(STATE_FILE):
+def load_json(filepath, default):
+    if os.path.exists(filepath):
         try:
-            with open(STATE_FILE, "r", encoding="utf-8") as f:
-                return set(json.load(f))
+            with open(filepath, "r", encoding="utf-8") as f:
+                return json.load(f)
         except Exception:
-            return set()
-    return set()
+            return default
+    return default
 
-def save_synced(synced_set):
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(list(synced_set), f, ensure_ascii=False, indent=2)
+def save_json(filepath, data):
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
-def send_telegram(file_path, file_name):
+def get_or_create_topic(date_str):
+    if not ENABLE_TOPICS or not CHAT_ID.startswith("-100"):
+        return None
+
+    topics = load_json(TOPICS_FILE, {})
+    if date_str in topics:
+        return topics[date_str]
+
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/createForumTopic"
+    try:
+        res = requests.post(url, json={"chat_id": CHAT_ID, "name": f"📅 {date_str}"}, timeout=20)
+        data = res.json()
+        if data.get("ok"):
+            thread_id = data["result"]["message_thread_id"]
+            topics[date_str] = thread_id
+            save_json(TOPICS_FILE, topics)
+            print(f"[Topic] Guruhda '{date_str}' mavzusi ochildi (ID: {thread_id})")
+            return thread_id
+        else:
+            print(f"[Topic Xatosi]: {data}")
+            return None
+    except Exception as e:
+        print(f"[Topic Ulanish Xatosi]: {e}")
+        return None
+
+def send_telegram(file_path, file_name, file_timestamp):
     if not BOT_TOKEN or "SIZNING_" in BOT_TOKEN:
         print("[Telegram] Bot token kiritilmagan, o'tkazib yuborildi.")
         return True
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendAudio"
-    created_time = datetime.fromtimestamp(os.path.getctime(file_path)).strftime('%Y-%m-%d %H:%M:%S')
+    file_dt = datetime.fromtimestamp(file_timestamp)
+    date_day = file_dt.strftime('%d.%m.%Y')
+    created_time = file_dt.strftime('%Y-%m-%d %H:%M:%S')
+
+    thread_id = get_or_create_topic(date_day)
+
     caption = f"🎙 Yangi ovozli xabar: {file_name}\n📅 Vaqti: {created_time}"
 
     try:
         with open(file_path, "rb") as audio:
             files = {"audio": (file_name, audio, "audio/m4a")}
             data = {"chat_id": CHAT_ID, "caption": caption}
+            if thread_id:
+                data["message_thread_id"] = thread_id
+
             res = requests.post(url, files=files, data=data, timeout=60)
             res_json = res.json()
             if res_json.get("ok"):
-                print(f"[Telegram] Muvaffaqiyatli yuborildi: {file_name}")
+                print(f"[Telegram] Muvaffaqiyatli yuborildi: {file_name} (Topic: {date_day})")
                 return True
             else:
                 print(f"[Telegram] Xatolik: {res_json}")
@@ -100,48 +126,46 @@ def scan_and_upload():
         print(f"[Xato] Papka topilmadi: {FOLDER_PATH}")
         return
 
-    synced = load_synced()
+    synced = set(load_json(STATE_FILE, []))
     files = [f for f in os.listdir(FOLDER_PATH) if f.lower().endswith(".m4a")]
-    # Eskilaridan yangilariga qarab tartiblash
     files.sort(key=lambda x: os.path.getmtime(os.path.join(FOLDER_PATH, x)))
 
     new_count = 0
     for file_name in files:
         file_path = os.path.join(FOLDER_PATH, file_name)
         file_size = os.path.getsize(file_path)
+        file_mtime = os.path.getmtime(file_path)
         file_id = f"{file_name}_{file_size}"
 
         if file_id in synced:
             continue
 
-        print(f"\n[Yangi fayl topildi]: {file_name} ({file_size // 1024} KB)")
+        print(f"\n[Yangi fayl]: {file_name} ({file_size // 1024} KB)")
 
-        tg_ok = send_telegram(file_path, file_name)
+        tg_ok = send_telegram(file_path, file_name, file_mtime)
         drive_ok = upload_google_drive(file_path, file_name)
 
         if tg_ok and drive_ok:
             synced.add(file_id)
-            save_synced(synced)
+            save_json(STATE_FILE, list(synced))
             new_count += 1
-            print(f"[Tayyor] {file_name} ikkala xizmatga ham muvaffaqiyatli jo'natildi!")
+            print(f"[Tayyor] {file_name} muvaffaqiyatli jo'natildi!")
 
     now = datetime.now().strftime("%H:%M:%S")
     print(f"[{now}] Tekshiruv yakunlandi. Yangi yuklangan fayllar: {new_count} ta.")
 
 def main():
     print("=" * 55)
-    print(" DriveSync - Samsung Ovozli Xabarlar Avto-sinxronizatori")
+    print(" DriveSync - Ovozli Xabarlar va Kunlik Topic Sinxronizatori")
     print(f" Papka: {FOLDER_PATH}")
-    print(f" Skanerlash oralig'i: har {INTERVAL_SECONDS // 60} daqiqada")
     print("=" * 55)
 
     while True:
         try:
             scan_and_upload()
         except Exception as e:
-            print(f"[Xatolik yuz berdi]: {e}")
+            print(f"[Xatolik]: {e}")
 
-        print(f"Keyingi tekshiruv {INTERVAL_SECONDS // 60} daqiqadan so'ng...")
         time.sleep(INTERVAL_SECONDS)
 
 if __name__ == "__main__":

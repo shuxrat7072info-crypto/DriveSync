@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         if (uri != null) {
-            // Ruxsatni doimiy saqlash (qayta yuklanganda ham yo'qolmasligi uchun)
+            // Ruxsatni doimiy saqlash
             val takeFlags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION
             contentResolver.takePersistableUriPermission(uri, takeFlags)
 
@@ -72,9 +72,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initViews() {
-        // Oldingi saqlangan qiymatlarni yuklash
         binding.etBotToken.setText(prefManager.botToken)
         binding.etChatId.setText(prefManager.chatId)
+        binding.cbEnableTopics.isChecked = prefManager.enableTopics
         binding.etDriveUrl.setText(prefManager.driveUrl)
 
         if (prefManager.folderUri.isNotEmpty()) {
@@ -92,25 +92,21 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvLastSync.text = "Oxirgi skanerlash: ${prefManager.lastSyncTime}"
 
-        // Papka tanlash tugmasi
         binding.btnSelectFolder.setOnClickListener {
             selectFolderLauncher.launch(null)
         }
 
-        // Sozlamalarni saqlash tugmasi
         binding.btnSave.setOnClickListener {
             saveSettings()
             Toast.makeText(this, "Sozlamalar saqlandi!", Toast.LENGTH_SHORT).show()
             log("Sozlamalar yangilandi va saqlandi.")
         }
 
-        // Test Sync tugmasi
         binding.btnSyncNow.setOnClickListener {
             saveSettings()
             runManualSync()
         }
 
-        // Xizmatni yoqish/o'chirish tugmasi
         binding.btnToggleService.setOnClickListener {
             saveSettings()
             if (prefManager.isServiceRunning) {
@@ -124,6 +120,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveSettings() {
         prefManager.botToken = binding.etBotToken.text.toString().trim()
         prefManager.chatId = binding.etChatId.text.toString().trim()
+        prefManager.enableTopics = binding.cbEnableTopics.isChecked
         prefManager.driveUrl = binding.etDriveUrl.text.toString().trim()
 
         prefManager.intervalMinutes = when (binding.rgInterval.checkedRadioButtonId) {
@@ -207,7 +204,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestPermissionsIfNeeded() {
-        // Android 13+ Notification permission
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(
                     this,
@@ -221,7 +217,6 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("BatteryLife")
     private fun checkBatteryOptimization() {
-        // Samsung One UI uchun batareya tejash cheklovidan chiqarish
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (!powerManager.isIgnoringBatteryOptimizations(packageName)) {
