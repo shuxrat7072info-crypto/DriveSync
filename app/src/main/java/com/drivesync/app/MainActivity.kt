@@ -191,15 +191,24 @@ class MainActivity : AppCompatActivity() {
         log("Qo'lda sinov skaneri boshlandi...")
 
         Executors.newSingleThreadExecutor().execute {
-            val result = fileScanner.scanAndSync { message ->
-                runOnUiThread { log(message) }
-            }
+            try {
+                val result = fileScanner.scanAndSync { message ->
+                    runOnUiThread { log(message) }
+                }
 
-            runOnUiThread {
-                binding.btnSyncNow.isEnabled = true
-                binding.tvLastSync.text = "Oxirgi skanerlash: ${prefManager.lastSyncTime}"
-                log(result.message)
-                Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                runOnUiThread {
+                    binding.tvLastSync.text = "Oxirgi skanerlash: ${prefManager.lastSyncTime}"
+                    log(result.message)
+                    Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    log("❌ Xatolik yuz berdi: ${t.localizedMessage}")
+                }
+            } finally {
+                runOnUiThread {
+                    binding.btnSyncNow.isEnabled = true
+                }
             }
         }
     }
@@ -286,6 +295,6 @@ class MainActivity : AppCompatActivity() {
     private fun log(message: String) {
         val currentLogs = binding.tvLogs.text.toString()
         val newLog = "> $message\n$currentLogs"
-        binding.tvLogs.text = newLog.take(1500)
+        binding.tvLogs.text = newLog.take(2500)
     }
 }
