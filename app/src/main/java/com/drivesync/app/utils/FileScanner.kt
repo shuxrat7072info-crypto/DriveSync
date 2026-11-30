@@ -2,6 +2,7 @@ package com.drivesync.app.utils
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.drivesync.app.network.GoogleDriveUploader
@@ -16,6 +17,13 @@ class FileScanner(private val context: Context) {
     private val prefManager = PrefManager(context)
     private val telegramUploader = TelegramUploader()
     private val googleDriveUploader = GoogleDriveUploader()
+
+    data class AudioItem(
+        val uri: Uri,
+        val name: String,
+        val size: Long,
+        val lastModified: Long
+    )
 
     data class ScanResult(
         val totalFound: Int,
@@ -36,66 +44,113 @@ class FileScanner(private val context: Context) {
             val treeUri = Uri.parse(folderUriStr)
             onProgress?.invoke("Papka tekshirilmoqda...")
 
-            val directory = DocumentFile.fromTreeUri(context, treeUri)
-            if (directory == null || !directory.exists() || !directory.isDirectory) {
-                val msg = "Papka topilmadi yoki unga kirish huquqi yo'q!"
-                onProgress?.invoke("❌ $msg")
-                return ScanResult(0, 0, 0, msg)
+            val audioList = ArrayList<AudioItem>()
+
+            // 1. TURBO TEZLIK: 10,000+ fayllarni ContentResolver orqali bir necha millisoniyada o'qish
+            var usedFastCursor = false
+            try {
+                val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                )
+
+                onProgress?.invoke("Fayllar tezkor indekslanmoqda...")
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                    while (cursor.moveToNext()) {
+                        val docId = if (idCol != -1) cursor.getString(idCol) else continue
+                        val name = if (nameCol != -1) cursor.getString(nameCol) else continue
+                        val lower = name.lowercase()
+                        if (!lower.endsWith(".m4a") && !lower.endsWith(".mp3") && !lower.endsWith(".amr") && !lower.endsWith(".aac")) {
+                            continue
+                        }
+
+                        val size = if (sizeCol != -1) cursor.getLong(sizeCol) else 0L
+                        val mod = if (modCol != -1) cursor.getLong(modCol) else 0L
+                        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+
+                        audioList.add(AudioItem(fileUri, name, size, mod))
+                    }
+                    usedFastCursor = true
+                }
+            } catch (e: Exception) {
+                Log.w("FileScanner", "Tezkor kursor xatosi, fallback ishlatiladi", e)
             }
 
-            onProgress?.invoke("Fayllar ro'yxati olinmoqda...")
-            val allFiles = directory.listFiles() ?: emptyArray()
-            onProgress?.invoke("Papkada jami ${allFiles.size} ta fayl topildi.")
+            // Fallback: agar tezkor kursor ishlamasa DocumentFile ishlatiladi
+            if (!usedFastCursor) {
+                val directory = DocumentFile.fromTreeUri(context, treeUri)
+                if (directory == null || !directory.exists()) {
+                    val msg = "Papka topilmadi!"
+                    onProgress?.invoke("❌ $msg")
+                    return ScanResult(0, 0, 0, msg)
+                }
+                val files = directory.listFiles() ?: emptyArray()
+                for (doc in files) {
+                    val name = doc.name ?: continue
+                    val lower = name.lowercase()
+                    if (doc.isFile && (lower.endsWith(".m4a") || lower.endsWith(".mp3") || lower.endsWith(".amr"))) {
+                        audioList.add(AudioItem(doc.uri, name, doc.length(), doc.lastModified()))
+                    }
+                }
+            }
 
-            // .m4a, .mp3, .amr audio fayllarini tekshirish
-            val audioFiles = allFiles.filter { docFile ->
-                if (!docFile.isFile) return@filter false
-                val name = docFile.name?.lowercase() ?: return@filter false
-                name.endsWith(".m4a") || name.endsWith(".mp3") || name.endsWith(".amr")
-            }.sortedBy { it.lastModified() }
+            onProgress?.invoke("Jami audio fayllar: ${audioList.size} ta.")
 
-            if (audioFiles.isEmpty()) {
-                val msg = "Papkada birorta ham audio (.m4a) fayl topilmadi!"
+            if (audioList.isEmpty()) {
+                val msg = "Papkada birorta ham audio (.m4a/.mp3) topilmadi."
                 onProgress?.invoke("⚠️ $msg")
                 return ScanResult(0, 0, 0, msg)
             }
 
-            onProgress?.invoke("Audio fayllar soni: ${audioFiles.size} ta.")
+            // Sanasi bo'yicha eskilaridan boshlab xotirada tezkor tartiblash
+            audioList.sortBy { it.lastModified }
 
+            val filterStart = prefManager.filterStartDateMillis
             val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
             val dayFormat = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
-            val filterStart = prefManager.filterStartDateMillis
 
             var uploadedCount = 0
             var failedCount = 0
             var skippedOldCount = 0
             var skippedAlreadySynced = 0
 
-            for (file in audioFiles) {
-                val fileName = file.name ?: continue
-                val fileSize = file.length()
-                val fileModified = file.lastModified()
-
-                // 1. Sana filtri
-                if (filterStart > 0L && fileModified < filterStart) {
+            // Tanlangan sanadan keyingi fayllar sonini bilish
+            val eligibleFiles = audioList.filter {
+                if (filterStart > 0L && it.lastModified < filterStart) {
                     skippedOldCount++
-                    continue
-                }
-
-                // 2. Avval yuklanganmi?
-                if (prefManager.isFileSynced(fileName, fileSize)) {
+                    false
+                } else if (prefManager.isFileSynced(it.name, it.size)) {
                     skippedAlreadySynced++
-                    continue
+                    false
+                } else {
+                    true
                 }
+            }
 
-                onProgress?.invoke("Yangi fayl: $fileName (${fileSize / 1024} KB). Yuklanmoqda...")
+            onProgress?.invoke("Eski sanadagi $skippedOldCount ta fayl o'tkazib yuborildi.")
+            if (skippedAlreadySynced > 0) {
+                onProgress?.invoke("Oldin yuklangan $skippedAlreadySynced ta fayl o'tkazildi.")
+            }
+            onProgress?.invoke("Yuborilishi kerak bo'lgan yangi fayllar: ${eligibleFiles.size} ta.")
+
+            for (file in eligibleFiles) {
+                onProgress?.invoke("Yuklanmoqda: ${file.name} (${file.size / 1024} KB)...")
 
                 val fileBytes = context.contentResolver.openInputStream(file.uri)?.use {
                     it.readBytes()
                 }
 
                 if (fileBytes == null || fileBytes.isEmpty()) {
-                    onProgress?.invoke("⚠️ Fayl bo'sh: $fileName")
+                    onProgress?.invoke("⚠️ Fayl bo'sh: ${file.name}")
                     failedCount++
                     continue
                 }
@@ -103,16 +158,16 @@ class FileScanner(private val context: Context) {
                 var tgSuccess = true
                 var driveSuccess = true
 
-                // Telegram
+                // Telegramga yuborish
                 if (prefManager.botToken.isNotBlank() && prefManager.chatId.isNotBlank()) {
-                    val fileDate = Date(fileModified)
+                    val fileDate = Date(file.lastModified)
                     val dateDayStr = dayFormat.format(fileDate)
                     var threadId: Int? = null
 
                     if (prefManager.enableTopics) {
                         var cachedId = prefManager.getTopicIdForDate(dateDayStr)
                         if (cachedId <= 0) {
-                            onProgress?.invoke("Guruhda '$dateDayStr' mavzusi (Topic) ochilmoqda...")
+                            onProgress?.invoke("Guruhda '$dateDayStr' mavzusi ochilmoqda...")
                             val topicRes = telegramUploader.createDateTopic(
                                 botToken = prefManager.botToken,
                                 chatId = prefManager.chatId,
@@ -131,20 +186,20 @@ class FileScanner(private val context: Context) {
                         }
                     }
 
-                    val caption = "🎙 Yangi ovozli xabar: $fileName\n" +
+                    val caption = "🎙 Ovozli xabar: ${file.name}\n" +
                             "📅 Sana: ${dateFormat.format(fileDate)}\n" +
-                            "📁 Hajmi: ${fileSize / 1024} KB"
+                            "📁 Hajmi: ${file.size / 1024} KB"
 
                     val tgRes = telegramUploader.uploadAudio(
                         botToken = prefManager.botToken,
                         chatId = prefManager.chatId,
-                        fileName = fileName,
+                        fileName = file.name,
                         inputStream = ByteArrayInputStream(fileBytes),
                         caption = caption,
                         messageThreadId = threadId
                     )
                     if (tgRes.isFailure) {
-                        val err = tgRes.exceptionOrNull()?.message ?: "Noma'lum xato"
+                        val err = tgRes.exceptionOrNull()?.message ?: "Xatolik"
                         onProgress?.invoke("❌ Telegram xatosi: $err")
                         tgSuccess = false
                     }
@@ -154,39 +209,33 @@ class FileScanner(private val context: Context) {
                 if (prefManager.driveUrl.isNotBlank()) {
                     val driveRes = googleDriveUploader.uploadFile(
                         webAppUrl = prefManager.driveUrl,
-                        fileName = fileName,
+                        fileName = file.name,
                         inputStream = ByteArrayInputStream(fileBytes)
                     )
                     if (driveRes.isFailure) {
                         val err = driveRes.exceptionOrNull()?.message ?: "Drive xatosi"
-                        onProgress?.invoke("❌ Google Drive xatosi: $err")
+                        onProgress?.invoke("❌ Drive xatosi: $err")
                         driveSuccess = false
                     }
                 }
 
                 if (tgSuccess && driveSuccess) {
-                    prefManager.markFileSynced(fileName, fileSize)
+                    prefManager.markFileSynced(file.name, file.size)
                     uploadedCount++
-                    onProgress?.invoke("✅ Muvaffaqiyatli yuklandi: $fileName")
+                    onProgress?.invoke("✅ Guruhga jo'natildi: ${file.name}")
                 } else {
                     failedCount++
                 }
-            }
-
-            if (skippedOldCount > 0) {
-                onProgress?.invoke("Eski sanadagi $skippedOldCount ta fayl o'tkazib yuborildi.")
-            }
-            if (skippedAlreadySynced > 0) {
-                onProgress?.invoke("Oldin yuklangan $skippedAlreadySynced ta fayl o'tkazib yuborildi.")
             }
 
             val nowStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
             prefManager.lastSyncTime = "$nowStr ($uploadedCount ta yangi yuklandi)"
 
             val resultMsg = "Skan yakunlandi [$nowStr]. Yangi: $uploadedCount ta, Xatolar: $failedCount ta."
-            ScanResult(audioFiles.size, uploadedCount, failedCount, resultMsg)
+            onProgress?.invoke("🎉 $resultMsg")
+            ScanResult(audioList.size, uploadedCount, failedCount, resultMsg)
         } catch (t: Throwable) {
-            val err = "Skanerlashda xatolik: ${t.localizedMessage ?: t.javaClass.simpleName}"
+            val err = "Xatolik: ${t.localizedMessage ?: t.javaClass.simpleName}"
             Log.e("FileScanner", "Scan error", t)
             onProgress?.invoke("❌ $err")
             ScanResult(0, 0, 1, err)
