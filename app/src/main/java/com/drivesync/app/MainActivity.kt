@@ -4,8 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DatePickerDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -157,6 +155,7 @@ class MainActivity : AppCompatActivity() {
     private fun initViews() {
         binding.etBotToken.setText(prefManager.botToken)
         binding.etChatId.setText(prefManager.chatId)
+        binding.etRecoveryChatId.setText(prefManager.recoveryChatId)
         binding.cbEnableTopics.isChecked = prefManager.enableTopics
         binding.cbSilentMode.isChecked = prefManager.silentMode
         binding.cbBiometric.isChecked = prefManager.biometricEnabled
@@ -230,6 +229,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnSetPassword.setOnClickListener {
+            saveSettings()
+            if (prefManager.botToken.isBlank() || prefManager.recoveryChatId.isBlank()) {
+                Toast.makeText(
+                    this,
+                    "Avval Bot Token va Shaxsiy Telegram ID ni kiriting (parol esdan chiqsa tiklash uchun)!",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@setOnClickListener
+            }
             showSetPasswordDialog(requireCurrent = prefManager.isAppLockEnabled())
         }
 
@@ -412,33 +420,14 @@ class MainActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
 
-                val backupCode = CryptoHelper.generateBackupCode()
                 prefManager.appLockHash = CryptoHelper.hashSecret(newPass)
-                prefManager.recoveryCodeHash = CryptoHelper.hashSecret(backupCode)
                 isSessionUnlocked = true
                 updateLockSettingsUI()
                 hideLockScreen()
                 log("Ilova uchun yangi parol himoyasi o'rnatildi.")
-                showBackupCodeDialog(backupCode)
+                Toast.makeText(this, "Parol muvaffaqiyatli saqlandi!", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Bekor qilish", null)
-            .show()
-    }
-
-    private fun showBackupCodeDialog(backupCode: String) {
-        AlertDialog.Builder(this)
-            .setTitle("Zaxira tiklash kodi (Saqlab qo'ying!)")
-            .setMessage(
-                "Agar parolingizni unutib qo'ysangiz, internetsiz ham parolni tiklash uchun quyidagi maxfiy zaxira kodidan foydalanishingiz mumkin:\n\n" +
-                    "🔑  $backupCode\n\n" +
-                    "Uni xavfsiz joyga yozib oling (yoki nusxalab saqlang)."
-            )
-            .setPositiveButton("Nusxalash") { _, _ ->
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("DriveSync Recovery Code", backupCode))
-                Toast.makeText(this, "Zaxira kodi nusxalandi!", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Yopish", null)
             .show()
     }
 
@@ -458,7 +447,6 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("O'chirish") { _, _ ->
                 if (CryptoHelper.verifySecret(input.text.toString(), prefManager.appLockHash)) {
                     prefManager.appLockHash = ""
-                    prefManager.recoveryCodeHash = ""
                     updateLockSettingsUI()
                     Toast.makeText(this, "Ilova paroli o'chirildi!", Toast.LENGTH_SHORT).show()
                     log("Ilova parol himoyasi o'chirildi.")
@@ -471,36 +459,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showForgotPasswordDialog() {
-        val options = mutableListOf<String>()
-        val actions = mutableListOf<() -> Unit>()
-
-        if (prefManager.isTelegramConfigured()) {
-            options.add("1. Telegramga tiklash kodi yuborish (Internet orqali)")
-            actions.add { sendTelegramRecoveryOtp() }
-        }
-        if (prefManager.recoveryCodeHash.isNotEmpty()) {
-            options.add("${options.size + 1}. Zaxira tiklash kodini kiritish (Internetsiz)")
-            actions.add { showBackupCodeVerifyDialog() }
-        }
-        options.add("${options.size + 1}. Yordam (Ikkalasi ham yo'q bo'lsa)")
-        actions.add {
-            AlertDialog.Builder(this)
-                .setTitle("To'liq tiklash")
-                .setMessage(
-                    "Agar Telegram ulanmagan va zaxira kodi ham saqlanmagan bo'lsa, oxirgi chora:\n\n" +
-                        "Telefon Sozlamalari -> Ilovalar -> DriveSync -> Xotira -> 'Ma'lumotlarni tozalash' (Очистить данные).\n\n" +
-                        "Shundan so'ng ilova parolsiz yangidek ochiladi (sozlamalarni qaytadan kiritish kerak bo'ladi)."
-                )
-                .setPositiveButton("Tushunarli", null)
-                .show()
+        if (prefManager.botToken.isBlank() || prefManager.recoveryChatId.isBlank()) {
+            Toast.makeText(
+                this,
+                "Tiklash uchun Bot Token va Shaxsiy Telegram ID kiritilmagan!",
+                Toast.LENGTH_LONG
+            ).show()
+            return
         }
 
         AlertDialog.Builder(this)
             .setTitle("Parolni tiklash")
-            .setItems(options.toTypedArray()) { _, which ->
-                actions[which].invoke()
+            .setMessage("Shaxsiy Telegram ID ingizga (${prefManager.recoveryChatId}) 6 xonali bir martalik tiklash kodi yuborilsinmi?")
+            .setPositiveButton("Kod yuborish") { _, _ ->
+                sendTelegramRecoveryOtp()
             }
-            .setNegativeButton("Yopish", null)
+            .setNegativeButton("Bekor qilish", null)
             .show()
     }
 
@@ -510,22 +484,22 @@ class MainActivity : AppCompatActivity() {
         pendingOtpExpiresAtMs = System.currentTimeMillis() + 5 * 60 * 1000L
         pendingOtpAttempts = 0
 
-        Toast.makeText(this, "Telegramga kod yuborilmoqda...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Shaxsiy Telegramingizga kod yuborilmoqda...", Toast.LENGTH_SHORT).show()
 
         Executors.newSingleThreadExecutor().execute {
             val uploader = TelegramUploader()
             val msg = "🔐 DriveSync parolni tiklash kodi: $otp\n⏱ Kod 5 daqiqa amal qiladi."
-            val res = uploader.sendMessage(prefManager.botToken, prefManager.chatId, msg)
+            val res = uploader.sendMessage(prefManager.botToken, prefManager.recoveryChatId, msg)
 
             runOnUiThread {
                 if (res.isSuccess) {
-                    Toast.makeText(this, "Kod Telegramingizga yuborildi!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Kod shaxsiy Telegramingizga yuborildi!", Toast.LENGTH_SHORT).show()
                     showOtpVerifyDialog()
                 } else {
                     pendingOtpCode = null
                     Toast.makeText(
                         this,
-                        "Telegramga yuborib bo'lmadi: ${res.exceptionOrNull()?.message}",
+                        "Telegramga yuborib bo'lmadi (botga /start bosilganini tekshiring): ${res.exceptionOrNull()?.message}",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -545,7 +519,7 @@ class MainActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this)
             .setTitle("Telegram kodini tasdiqlash")
-            .setMessage("Telegram botingizga (yoki guruh General bo'limiga) yuborilgan 6 xonali kodni kiriting:")
+            .setMessage("Shaxsiy Telegramingizga bot orqali yuborilgan 6 xonali kodni kiriting:")
             .setView(container)
             .setPositiveButton("Tasdiqlash") { _, _ ->
                 val activeOtp = pendingOtpCode
@@ -568,33 +542,6 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "Kod noto'g'ri!", Toast.LENGTH_SHORT).show()
                         showOtpVerifyDialog()
                     }
-                }
-            }
-            .setNegativeButton("Bekor qilish", null)
-            .show()
-    }
-
-    private fun showBackupCodeVerifyDialog() {
-        val input = EditText(this).apply {
-            hint = "Masalan: 1234-5678"
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        val container = LinearLayout(this).apply {
-            setPadding(50, 24, 50, 12)
-            addView(input)
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Zaxira tiklash kodi")
-            .setMessage("Parol o'rnatilganda berilgan zaxira kodini kiriting:")
-            .setView(container)
-            .setPositiveButton("Tiklash") { _, _ ->
-                val entered = input.text.toString().trim()
-                if (CryptoHelper.verifySecret(entered, prefManager.recoveryCodeHash)) {
-                    Toast.makeText(this, "Zaxira kodi to'g'ri! Yangi parol o'rnating.", Toast.LENGTH_SHORT).show()
-                    showSetPasswordDialog(requireCurrent = false)
-                } else {
-                    Toast.makeText(this, "Zaxira kodi noto'g'ri!", Toast.LENGTH_LONG).show()
                 }
             }
             .setNegativeButton("Bekor qilish", null)
@@ -662,6 +609,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveSettings() {
         prefManager.botToken = binding.etBotToken.text.toString().trim()
         prefManager.chatId = binding.etChatId.text.toString().trim()
+        prefManager.recoveryChatId = binding.etRecoveryChatId.text.toString().trim()
         prefManager.enableTopics = binding.cbEnableTopics.isChecked
         prefManager.silentMode = binding.cbSilentMode.isChecked
         prefManager.biometricEnabled = binding.cbBiometric.isChecked

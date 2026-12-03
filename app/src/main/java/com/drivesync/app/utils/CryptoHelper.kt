@@ -121,10 +121,4 @@ object CryptoHelper {
         }
         return sb.toString()
     }
-
-    fun generateBackupCode(): String {
-        val p1 = generateNumericOtp(4)
-        val p2 = generateNumericOtp(4)
-        return "$p1-$p2"
-    }
 }

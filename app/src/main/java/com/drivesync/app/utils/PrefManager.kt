@@ -25,7 +25,7 @@ class PrefManager(context: Context) {
         private const val KEY_DRIVE_PARTIAL = "synced_drive_partial_set"
         private const val KEY_LAST_SYNC = "last_sync_time"
         private const val KEY_APP_LOCK_HASH = "app_lock_hash"
-        private const val KEY_RECOVERY_CODE_HASH = "recovery_code_hash"
+        private const val KEY_RECOVERY_CHAT_ID = "recovery_chat_id"
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val PREFIX_TOPIC = "topic_date_"
     }
@@ -105,9 +105,17 @@ class PrefManager(context: Context) {
         get() = prefs.getString(KEY_APP_LOCK_HASH, "") ?: ""
         set(value) = prefs.edit().putString(KEY_APP_LOCK_HASH, value).apply()
 
-    var recoveryCodeHash: String
-        get() = prefs.getString(KEY_RECOVERY_CODE_HASH, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_RECOVERY_CODE_HASH, value).apply()
+    var recoveryChatId: String
+        get() {
+            val raw = prefs.getString(KEY_RECOVERY_CHAT_ID, "") ?: ""
+            if (raw.isEmpty()) return ""
+            return CryptoHelper.decrypt(raw)
+        }
+        set(value) {
+            val clean = value.trim()
+            val stored = if (clean.isEmpty()) "" else CryptoHelper.encrypt(clean)
+            prefs.edit().putString(KEY_RECOVERY_CHAT_ID, stored).apply()
+        }
 
     var biometricEnabled: Boolean
         get() = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true)
