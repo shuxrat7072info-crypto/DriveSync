@@ -2,6 +2,7 @@ package com.drivesync.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
@@ -21,6 +23,7 @@ import com.drivesync.app.service.AudioSyncForegroundService
 import com.drivesync.app.utils.FileScanner
 import com.drivesync.app.utils.PrefManager
 import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -93,17 +96,14 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvLastSync.text = "Oxirgi skanerlash: ${prefManager.lastSyncTime}"
 
-        // Papka tanlash
         binding.btnSelectFolder.setOnClickListener {
             selectFolderLauncher.launch(null)
         }
 
-        // Sana tanlash (Kalendar dialogi)
         binding.btnSelectDate.setOnClickListener {
             showDatePicker()
         }
 
-        // Sanani tozalash (barcha fayllar)
         binding.btnClearDate.setOnClickListener {
             prefManager.filterStartDateMillis = 0L
             prefManager.filterStartDateStr = "Barcha sanalar (cheklovsiz)"
@@ -112,7 +112,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Barcha sanalar tanlandi!", Toast.LENGTH_SHORT).show()
         }
 
-        // Sozlamalarni saqlash
         binding.btnSave.setOnClickListener {
             saveSettings()
             if (prefManager.isServiceRunning && prefManager.isConfigured()) {
@@ -130,20 +129,42 @@ class MainActivity : AppCompatActivity() {
             log("Sozlamalar yangilandi va saqlandi.")
         }
 
-        // Test Sync
         binding.btnSyncNow.setOnClickListener {
             saveSettings()
-            runManualSync()
+            ensureFullStorageAccessThen { runManualSync() }
         }
 
-        // Xizmatni yoqish/o'chirish
         binding.btnToggleService.setOnClickListener {
             saveSettings()
             if (prefManager.isServiceRunning) {
                 stopSyncService()
             } else {
-                startSyncService()
+                ensureFullStorageAccessThen { startSyncService() }
             }
+        }
+    }
+
+    private fun ensureFullStorageAccessThen(onProceed: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            AlertDialog.Builder(this)
+                .setTitle("Barcha fayllarga ruxsat")
+                .setMessage("Samsung papkasidagi barcha audio fayllarni (10 000+ fayl bo'lsa ham) to'g'ri va to'liq o'qish uchun 'Barcha fayllarga ruxsat'ni yoqish tavsiya etiladi.")
+                .setPositiveButton("Ruxsat berish") { _, _ ->
+                    try {
+                        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }
+                }
+                .setNegativeButton("Davom etish") { _, _ ->
+                    onProceed()
+                }
+                .show()
+        } else {
+            onProceed()
         }
     }
 
@@ -168,7 +189,7 @@ class MainActivity : AppCompatActivity() {
                 set(Calendar.MILLISECOND, 0)
             }
 
-            val dateStr = String.format("%02d.%02d.%04d", selectedDay, selectedMonth + 1, selectedYear)
+            val dateStr = String.format(Locale.US, "%02d.%02d.%04d", selectedDay, selectedMonth + 1, selectedYear)
             prefManager.filterStartDateMillis = selectedCalendar.timeInMillis
             prefManager.filterStartDateStr = "$dateStr dan boshlab"
 
@@ -318,6 +339,6 @@ class MainActivity : AppCompatActivity() {
     private fun log(message: String) {
         val currentLogs = binding.tvLogs.text.toString()
         val newLog = "> $message\n$currentLogs"
-        binding.tvLogs.text = newLog.take(2500)
+        binding.tvLogs.text = newLog.take(3500)
     }
 }
