@@ -115,6 +115,17 @@ class MainActivity : AppCompatActivity() {
         // Sozlamalarni saqlash
         binding.btnSave.setOnClickListener {
             saveSettings()
+            if (prefManager.isServiceRunning && prefManager.isConfigured()) {
+                val refreshIntent = Intent(this, AudioSyncForegroundService::class.java).apply {
+                    action = AudioSyncForegroundService.ACTION_START
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(refreshIntent)
+                } else {
+                    startService(refreshIntent)
+                }
+                updateServiceStatusUI()
+            }
             Toast.makeText(this, "Sozlamalar saqlandi!", Toast.LENGTH_SHORT).show()
             log("Sozlamalar yangilandi va saqlandi.")
         }
@@ -181,11 +192,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun runManualSync() {
-        if (!prefManager.isConfigured()) {
-            Toast.makeText(this, "Iltimos, avval papka va bot sozlamalarini to'ldiring!", Toast.LENGTH_LONG).show()
-            return
+    private fun validateBeforeRun(): Boolean {
+        if (prefManager.folderUri.isBlank()) {
+            Toast.makeText(this, "Avval ovozli xabarlar papkasini tanlang!", Toast.LENGTH_LONG).show()
+            return false
         }
+        val halfTelegram = (prefManager.botToken.isNotBlank() && prefManager.chatId.isBlank()) ||
+                (prefManager.botToken.isBlank() && prefManager.chatId.isNotBlank())
+        if (halfTelegram) {
+            Toast.makeText(this, "Telegram Bot Token va Chat ID ikkalasi ham kiritilishi kerak!", Toast.LENGTH_LONG).show()
+            return false
+        }
+        if (!prefManager.isConfigured()) {
+            Toast.makeText(this, "Telegram yoki Google Drive ma'lumotlarini kiriting!", Toast.LENGTH_LONG).show()
+            return false
+        }
+        return true
+    }
+
+    private fun runManualSync() {
+        if (!validateBeforeRun()) return
 
         binding.btnSyncNow.isEnabled = false
         log("Qo'lda sinov skaneri boshlandi...")
@@ -214,10 +240,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startSyncService() {
-        if (!prefManager.isConfigured()) {
-            Toast.makeText(this, "Avval papka va Telegram ma'lumotlarini kiriting!", Toast.LENGTH_LONG).show()
-            return
-        }
+        if (!validateBeforeRun()) return
 
         checkBatteryOptimization()
 
@@ -249,7 +272,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateServiceStatusUI() {
         if (prefManager.isServiceRunning) {
-            binding.tvServiceStatus.text = "Xizmat faol: Har ${prefManager.intervalMinutes} daqiqada yangi .m4a fayllar skanerlanmoqda"
+            binding.tvServiceStatus.text = "Xizmat faol: Har ${prefManager.intervalMinutes} daqiqada yangi fayllar skanerlanmoqda"
             binding.tvServiceStatus.setTextColor(ContextCompat.getColor(this, R.color.accent))
             binding.btnToggleService.text = "Avtomatik xizmatni to'xtatish"
             binding.btnToggleService.setBackgroundColor(ContextCompat.getColor(this, R.color.danger))

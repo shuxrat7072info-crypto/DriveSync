@@ -1,5 +1,5 @@
 <resources>
-    <style name="Theme.DriveSync" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.DriveSync" parent="Theme.Material3.Light.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
         <item name="colorPrimaryVariant">@color/primary_dark</item>
         <item name="colorSecondary">@color/accent</item>

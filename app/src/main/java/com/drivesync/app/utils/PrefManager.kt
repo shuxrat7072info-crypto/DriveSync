@@ -6,7 +6,7 @@ import android.content.SharedPreferences
 class PrefManager(context: Context) {
 
     private val prefs: SharedPreferences =
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     companion object {
         private const val PREF_NAME = "DriveSyncPrefs"
@@ -64,30 +64,43 @@ class PrefManager(context: Context) {
         get() = prefs.getString(KEY_LAST_SYNC, "Hali sinxronizatsiya qilinmagan") ?: ""
         set(value) = prefs.edit().putString(KEY_LAST_SYNC, value).apply()
 
+    @Synchronized
     fun getSyncedFiles(): Set<String> {
         return prefs.getStringSet(KEY_SYNCED_FILES, emptySet()) ?: emptySet()
     }
 
+    @Synchronized
     fun isFileSynced(fileName: String, fileLength: Long): Boolean {
         val key = "${fileName}_$fileLength"
         return getSyncedFiles().contains(key)
     }
 
+    @Synchronized
     fun markFileSynced(fileName: String, fileLength: Long) {
         val current = HashSet(getSyncedFiles())
         current.add("${fileName}_$fileLength")
         prefs.edit().putStringSet(KEY_SYNCED_FILES, current).apply()
     }
 
+    @Synchronized
     fun getTopicIdForDate(dateStr: String): Int {
         return prefs.getInt(PREFIX_TOPIC + dateStr, -1)
     }
 
+    @Synchronized
     fun saveTopicIdForDate(dateStr: String, threadId: Int) {
         prefs.edit().putInt(PREFIX_TOPIC + dateStr, threadId).apply()
     }
 
+    fun isTelegramConfigured(): Boolean {
+        return botToken.isNotEmpty() && chatId.isNotEmpty()
+    }
+
+    fun isDriveConfigured(): Boolean {
+        return driveUrl.isNotEmpty()
+    }
+
     fun isConfigured(): Boolean {
-        return botToken.isNotEmpty() && chatId.isNotEmpty() && folderUri.isNotEmpty()
+        return folderUri.isNotEmpty() && (isTelegramConfigured() || isDriveConfigured())
     }
 }

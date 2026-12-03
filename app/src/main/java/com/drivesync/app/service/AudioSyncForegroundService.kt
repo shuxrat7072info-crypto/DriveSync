@@ -13,9 +13,9 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.drivesync.app.MainActivity
-import com.drivesync.app.R
 import com.drivesync.app.utils.FileScanner
 import com.drivesync.app.utils.PrefManager
+import com.drivesync.app.worker.SyncWorker
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -30,6 +30,7 @@ class AudioSyncForegroundService : Service() {
     private lateinit var fileScanner: FileScanner
     private var scheduler: ScheduledExecutorService? = null
     private var scheduledTask: ScheduledFuture<*>? = null
+    private var manualExecutor = Executors.newSingleThreadExecutor()
     private var wakeLock: PowerManager.WakeLock? = null
 
     companion object {
@@ -57,20 +58,22 @@ class AudioSyncForegroundService : Service() {
 
         when (action) {
             ACTION_STOP -> {
-                stopForegroundService()
+                stopForegroundServiceExplicitly()
                 return START_NOT_STICKY
             }
             ACTION_TRIGGER_NOW -> {
-                runSyncOnce()
+                startForeground(NOTIFICATION_ID, buildNotification("Qo'lda sinxronizatsiya boshlandi..."))
+                manualExecutor.execute { runSyncOnce() }
             }
             ACTION_START -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Skanerlash xizmati ishga tushirildi..."))
+                startForeground(NOTIFICATION_ID, buildNotification("Skanerlash xizmati faol (har ${prefManager.intervalMinutes} daqiqa)..."))
                 prefManager.isServiceRunning = true
+                SyncWorker.schedule(this, prefManager.intervalMinutes)
                 schedulePeriodicScan()
             }
         }
 
-        return START_STICKY // Samsung tizimida xizmat tasodifan o'chsa ham avtomatik qayta tiklanishi uchun
+        return START_STICKY
     }
 
     private fun schedulePeriodicScan() {
@@ -78,7 +81,6 @@ class AudioSyncForegroundService : Service() {
         scheduler = Executors.newSingleThreadScheduledExecutor()
 
         val intervalMinutes = prefManager.intervalMinutes.coerceAtLeast(10).toLong()
-
         Log.d("AudioSyncService", "Skanerlash har $intervalMinutes daqiqaga rejalashtirildi")
 
         scheduledTask = scheduler?.scheduleWithFixedDelay({
@@ -88,9 +90,9 @@ class AudioSyncForegroundService : Service() {
 
     private fun runSyncOnce() {
         try {
-            wakeLock?.acquire(3 * 60 * 1000L /* 3 daqiqa maksimal */)
+            wakeLock?.acquire(5 * 60 * 1000L /* 5 daqiqa maksimal */)
 
-            updateNotification("Yangi .m4a fayllar qidirilmoqda...")
+            updateNotification("Yangi audio fayllar qidirilmoqda...")
             val result = fileScanner.scanAndSync { progressMsg ->
                 Log.d("AudioSyncService", progressMsg)
             }
@@ -158,18 +160,25 @@ class AudioSyncForegroundService : Service() {
         scheduler = null
     }
 
-    private fun stopForegroundService() {
-        prefManager.isServiceRunning = false
+    private fun cleanupResources() {
         stopScheduler()
+        manualExecutor.shutdownNow()
         if (wakeLock?.isHeld == true) {
             wakeLock?.release()
         }
+    }
+
+    private fun stopForegroundServiceExplicitly() {
+        prefManager.isServiceRunning = false
+        SyncWorker.cancel(this)
+        cleanupResources()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
-        stopForegroundService()
+        // Faqat resurslarni tozalaymiz, isServiceRunning holatini o'zgartirmaymiz (START_STICKY va BootReceiver uchun)
+        cleanupResources()
         super.onDestroy()
     }
 

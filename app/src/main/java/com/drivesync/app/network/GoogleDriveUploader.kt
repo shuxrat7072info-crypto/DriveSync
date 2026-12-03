@@ -6,7 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.InputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class GoogleDriveUploader {
@@ -19,25 +19,35 @@ class GoogleDriveUploader {
         .followSslRedirects(true)
         .build()
 
+    private fun detectAudioMimeType(fileName: String): String {
+        return when (fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+            "mp3" -> "audio/mpeg"
+            "amr" -> "audio/amr"
+            "ogg", "opus" -> "audio/ogg"
+            "wav" -> "audio/wav"
+            "aac" -> "audio/aac"
+            else -> "audio/mp4"
+        }
+    }
+
     /**
      * Google Drive Web App (Google Apps Script) orqali faylni Google Drive papkaga yuklash
      */
     fun uploadFile(
         webAppUrl: String,
         fileName: String,
-        inputStream: InputStream
+        fileBytes: ByteArray
     ): Result<String> {
         if (webAppUrl.isBlank()) {
             return Result.failure(Exception("Google Drive Web App URL kiritilmagan!"))
         }
 
         return try {
-            val fileBytes = inputStream.readBytes()
             val base64Data = Base64.encodeToString(fileBytes, Base64.NO_WRAP)
 
             val jsonObject = JSONObject().apply {
                 put("filename", fileName)
-                put("mimeType", "audio/m4a")
+                put("mimeType", detectAudioMimeType(fileName))
                 put("base64", base64Data)
             }
 
@@ -51,10 +61,25 @@ class GoogleDriveUploader {
 
             client.newCall(request).execute().use { response ->
                 val bodyString = response.body?.string().orEmpty()
-                if (response.isSuccessful && (bodyString.contains("success") || bodyString.contains("fileId") || response.code in 200..299)) {
-                    Result.success("Google Drivega muvaffaqiyatli yuklandi: $fileName")
+                if (!response.isSuccessful) {
+                    return Result.failure(Exception("Google Drive HTTP xatosi (${response.code}): $bodyString"))
+                }
+
+                // Apps Script JSON javobini aniq tekshirish
+                val trimmed = bodyString.trim()
+                if (trimmed.startsWith("{")) {
+                    val json = JSONObject(trimmed)
+                    val status = json.optString("status", "")
+                    if (status == "success" || json.has("fileId")) {
+                        Result.success("Google Drivega muvaffaqiyatli yuklandi: $fileName")
+                    } else {
+                        val errMsg = json.optString("message", trimmed)
+                        Result.failure(Exception("Google Drive xatosi: $errMsg"))
+                    }
+                } else if (trimmed.contains("<html", ignoreCase = true)) {
+                    Result.failure(Exception("Google Drive ruxsat xatosi: Apps Script 'Who has access: Anyone' qilib deploy qilinmagan"))
                 } else {
-                    Result.failure(Exception("Google Drive xatosi (${response.code}): $bodyString"))
+                    Result.failure(Exception("Google Drive kutilmagan javob (${response.code}): ${trimmed.take(200)}"))
                 }
             }
         } catch (e: Exception) {

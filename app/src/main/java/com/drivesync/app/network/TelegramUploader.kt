@@ -6,7 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.InputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class TelegramUploader {
@@ -16,6 +16,34 @@ class TelegramUploader {
         .writeTimeout(120, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    private fun detectAudioMimeType(fileName: String): String {
+        return when (fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+            "mp3" -> "audio/mpeg"
+            "amr" -> "audio/amr"
+            "ogg", "opus" -> "audio/ogg"
+            "wav" -> "audio/wav"
+            "aac" -> "audio/aac"
+            else -> "audio/mp4"
+        }
+    }
+
+    private fun isTelegramOk(bodyString: String): Boolean {
+        return try {
+            JSONObject(bodyString).optBoolean("ok", false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun extractRetryAfterSeconds(bodyString: String): Long {
+        return try {
+            val json = JSONObject(bodyString)
+            json.optJSONObject("parameters")?.optLong("retry_after", 5L) ?: 5L
+        } catch (_: Exception) {
+            5L
+        }
+    }
 
     /**
      * Guruh ichida kunlik sana bilan Topic (Mavzu) ochish
@@ -34,21 +62,30 @@ class TelegramUploader {
             val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
             val requestBody = jsonObject.toString().toRequestBody(mediaType)
 
-            val request = Request.Builder()
-                .url("https://api.telegram.org/bot$botToken/createForumTopic")
-                .post(requestBody)
-                .build()
+            var attempt = 0
+            while (attempt < 2) {
+                attempt++
+                val request = Request.Builder()
+                    .url("https://api.telegram.org/bot$botToken/createForumTopic")
+                    .post(requestBody)
+                    .build()
 
-            client.newCall(request).execute().use { response ->
-                val bodyString = response.body?.string().orEmpty()
-                if (response.isSuccessful && bodyString.contains("\"ok\":true")) {
-                    val json = JSONObject(bodyString)
-                    val threadId = json.getJSONObject("result").getInt("message_thread_id")
-                    Result.success(threadId)
-                } else {
-                    Result.failure(Exception("Topic ochib bo'lmadi: $bodyString"))
+                client.newCall(request).execute().use { response ->
+                    val bodyString = response.body?.string().orEmpty()
+                    if (response.isSuccessful && isTelegramOk(bodyString)) {
+                        val json = JSONObject(bodyString)
+                        val threadId = json.getJSONObject("result").getInt("message_thread_id")
+                        return Result.success(threadId)
+                    }
+                    if (response.code == 429 && attempt < 2) {
+                        val waitSec = extractRetryAfterSeconds(bodyString).coerceIn(1L, 30L)
+                        Thread.sleep(waitSec * 1000L)
+                    } else {
+                        return Result.failure(Exception("Topic ochib bo'lmadi (${response.code}): $bodyString"))
+                    }
                 }
             }
+            Result.failure(Exception("Topic ochib bo'lmadi"))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -61,13 +98,12 @@ class TelegramUploader {
         botToken: String,
         chatId: String,
         fileName: String,
-        inputStream: InputStream,
+        audioBytes: ByteArray,
         caption: String? = null,
         messageThreadId: Int? = null
     ): Result<String> {
         return try {
-            val audioBytes = inputStream.readBytes()
-            val mediaType = "audio/m4a".toMediaTypeOrNull()
+            val mediaType = detectAudioMimeType(fileName).toMediaTypeOrNull()
             val fileBody = audioBytes.toRequestBody(mediaType)
 
             val multipartBuilder = MultipartBody.Builder()
@@ -85,19 +121,29 @@ class TelegramUploader {
             }
 
             val requestBody = multipartBuilder.build()
-            val request = Request.Builder()
-                .url("https://api.telegram.org/bot$botToken/sendAudio")
-                .post(requestBody)
-                .build()
 
-            client.newCall(request).execute().use { response ->
-                val bodyString = response.body?.string().orEmpty()
-                if (response.isSuccessful && bodyString.contains("\"ok\":true")) {
-                    Result.success("Telegramga muvaffaqiyatli yuklandi: $fileName")
-                } else {
-                    Result.failure(Exception("Telegram xatosi (${response.code}): $bodyString"))
+            var attempt = 0
+            while (attempt < 2) {
+                attempt++
+                val request = Request.Builder()
+                    .url("https://api.telegram.org/bot$botToken/sendAudio")
+                    .post(requestBody)
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    val bodyString = response.body?.string().orEmpty()
+                    if (response.isSuccessful && isTelegramOk(bodyString)) {
+                        return Result.success("Telegramga muvaffaqiyatli yuklandi: $fileName")
+                    }
+                    if (response.code == 429 && attempt < 2) {
+                        val waitSec = extractRetryAfterSeconds(bodyString).coerceIn(1L, 35L)
+                        Thread.sleep(waitSec * 1000L)
+                    } else {
+                        return Result.failure(Exception("Telegram xatosi (${response.code}): $bodyString"))
+                    }
                 }
             }
+            Result.failure(Exception("Telegramga yuklab bo'lmadi"))
         } catch (e: Exception) {
             Result.failure(e)
         }
