@@ -108,6 +108,52 @@ class TelegramUploader {
     }
 
     /**
+     * Oddiy matnli xabar yuborish (parolni tiklash OTP kodi uchun)
+     */
+    fun sendMessage(
+        botToken: String,
+        chatId: String,
+        text: String
+    ): Result<String> {
+        val jsonObject = JSONObject().apply {
+            put("chat_id", chatId)
+            put("text", text)
+        }
+        val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
+        val requestBody = jsonObject.toString().toRequestBody(mediaType)
+
+        var lastError: Exception = Exception("Xabar yuborib bo'lmadi")
+        for (attempt in 1..2) {
+            try {
+                val request = Request.Builder()
+                    .url("https://api.telegram.org/bot$botToken/sendMessage")
+                    .post(requestBody)
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    val bodyString = response.body?.string().orEmpty()
+                    if (response.isSuccessful && isTelegramOk(bodyString)) {
+                        return Result.success("Yuborildi")
+                    }
+                    return Result.failure(Exception("Telegram xatosi (${response.code}): $bodyString"))
+                }
+            } catch (e: IOException) {
+                lastError = sanitizeError(e, botToken)
+                if (attempt < 2) {
+                    try {
+                        Thread.sleep(1500L)
+                    } catch (_: InterruptedException) {
+                        return Result.failure(lastError)
+                    }
+                }
+            } catch (e: Exception) {
+                return Result.failure(sanitizeError(e, botToken))
+            }
+        }
+        return Result.failure(lastError)
+    }
+
+    /**
      * Audio faylni yuborish (agar messageThreadId berilsa, o'sha Topic ichiga tushadi)
      */
     fun uploadAudio(

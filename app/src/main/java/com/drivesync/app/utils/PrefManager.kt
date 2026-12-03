@@ -24,6 +24,9 @@ class PrefManager(context: Context) {
         private const val KEY_TG_PARTIAL = "synced_tg_partial_set"
         private const val KEY_DRIVE_PARTIAL = "synced_drive_partial_set"
         private const val KEY_LAST_SYNC = "last_sync_time"
+        private const val KEY_APP_LOCK_HASH = "app_lock_hash"
+        private const val KEY_RECOVERY_CODE_HASH = "recovery_code_hash"
+        private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val PREFIX_TOPIC = "topic_date_"
     }
 
@@ -97,6 +100,20 @@ class PrefManager(context: Context) {
     var lastSyncTime: String
         get() = prefs.getString(KEY_LAST_SYNC, "Hali sinxronizatsiya qilinmagan") ?: ""
         set(value) = prefs.edit().putString(KEY_LAST_SYNC, value).apply()
+
+    var appLockHash: String
+        get() = prefs.getString(KEY_APP_LOCK_HASH, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_APP_LOCK_HASH, value).apply()
+
+    var recoveryCodeHash: String
+        get() = prefs.getString(KEY_RECOVERY_CODE_HASH, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_RECOVERY_CODE_HASH, value).apply()
+
+    var biometricEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_BIOMETRIC_ENABLED, value).apply()
+
+    fun isAppLockEnabled(): Boolean = appLockHash.isNotEmpty()
 
     @Synchronized
     fun getSyncedFiles(): Set<String> {

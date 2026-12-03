@@ -5,10 +5,14 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
 
 object CryptoHelper {
 
@@ -17,6 +21,8 @@ object CryptoHelper {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val ENC_PREFIX = "ENC_V1:"
     private const val GCM_TAG_BITS = 128
+    private const val PBKDF2_ITERATIONS = 10000
+    private const val PBKDF2_KEY_BITS = 256
 
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -80,5 +86,45 @@ object CryptoHelper {
             Log.e("CryptoHelper", "Deshifrlashda xato", e)
             ""
         }
+    }
+
+    fun hashSecret(secret: String): String {
+        val salt = ByteArray(16)
+        SecureRandom().nextBytes(salt)
+        val hash = pbkdf2(secret.toCharArray(), salt)
+        return "${Base64.encodeToString(salt, Base64.NO_WRAP)}:${Base64.encodeToString(hash, Base64.NO_WRAP)}"
+    }
+
+    fun verifySecret(secret: String, stored: String): Boolean {
+        if (stored.isBlank() || !stored.contains(":")) return false
+        return try {
+            val parts = stored.split(":", limit = 2)
+            val salt = Base64.decode(parts[0], Base64.NO_WRAP)
+            val expectedHash = Base64.decode(parts[1], Base64.NO_WRAP)
+            val actualHash = pbkdf2(secret.toCharArray(), salt)
+            MessageDigest.isEqual(expectedHash, actualHash)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun pbkdf2(chars: CharArray, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(chars, salt, PBKDF2_ITERATIONS, PBKDF2_KEY_BITS)
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    }
+
+    fun generateNumericOtp(digits: Int = 6): String {
+        val random = SecureRandom()
+        val sb = StringBuilder(digits)
+        for (i in 0 until digits) {
+            sb.append(random.nextInt(10))
+        }
+        return sb.toString()
+    }
+
+    fun generateBackupCode(): String {
+        val p1 = generateNumericOtp(4)
+        val p2 = generateNumericOtp(4)
+        return "$p1-$p2"
     }
 }
