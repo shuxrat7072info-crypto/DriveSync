@@ -38,11 +38,6 @@
             </intent-filter>
         </receiver>
 
-        <receiver
-            android:name=".SilentAlarmReceiver"
-            android:enabled="true"
-            android:exported="false" />
-
     </application>
 
 </manifest>

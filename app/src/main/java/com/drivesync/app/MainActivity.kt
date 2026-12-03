@@ -18,8 +18,6 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -69,7 +67,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Skrinshot va "oxirgi ilovalar" oynasida maxfiy ma'lumot ko'rinmasligi uchun
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         store = Store(this)
         if (savedInstanceState != null) {
@@ -183,8 +180,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showEntry() {
         if (!store.hasPassword()) {
-            unlocked = true
-            showMain()
+            showSetPasswordScreen(requireCurrent = false)
         } else if (unlocked) {
             showMain()
         } else {
@@ -194,8 +190,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSetPasswordScreen(requireCurrent: Boolean) {
         screen {
-            heading(if (requireCurrent) "Parolni o'zgartirish" else "Yangi parol o'rnating")
-            label("Ilovaga kirish uchun parol (kamida 4 ta belgi).")
+            heading(if (requireCurrent) "Parolni o'zgartirish" else "Ilova uchun parol o'rnating")
+            label("Kirish uchun parol kiriting (kamida 4 ta belgi).")
             val cur = if (requireCurrent) input("Hozirgi parol", secret = true) else null
             val p1 = input("Yangi parol", secret = true)
             val p2 = input("Yangi parolni takrorlang", secret = true)
@@ -217,26 +213,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            button("Orqaga") { showMain() }
-        }
-    }
-
-    private fun showRemovePasswordScreen() {
-        screen {
-            heading("Parolni o'chirish")
-            label("Parol himoyasini o'chirish uchun hozirgi parolni kiriting:")
-            val cur = input("Hozirgi parol", secret = true)
-            button("O'chirish", Color.parseColor("#D32F2F")) {
-                if (store.checkPassword(cur.text.toString())) {
-                    store.clearPassword()
-                    unlocked = true
-                    toast("Parol himoyasi o'chirildi")
-                    showMain()
-                } else {
-                    toast("Parol noto'g'ri")
-                }
+            if (requireCurrent) {
+                button("Orqaga") { showMain() }
             }
-            button("Orqaga") { showMain() }
         }
     }
 
@@ -413,10 +392,7 @@ class MainActivity : AppCompatActivity() {
         val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US)
         v.text = buildString {
             appendLine("Fayllarga ruxsat: " + if (Environment.isExternalStorageManager()) "BOR ✅" else "YO'Q ❌")
-            appendLine(
-                "Avtomatik yuborish: " +
-                    if (store.enabled) "Yoqilgan (har ${store.intervalMinutes} daqiqa)" else "O'chiq"
-            )
+            appendLine("Avtomatik yuborish: " + if (store.enabled) "Yoqilgan (har 20 daqiqada)" else "O'chiq")
             appendLine(
                 "Oxirgi skaner: " +
                     if (store.lastScan > 0) fmt.format(Date(store.lastScan)) else "hali bo'lmagan"
@@ -462,32 +438,34 @@ class MainActivity : AppCompatActivity() {
                 ).show()
             }
 
-            section("2. Telegram va Google Drive")
+            section("2. Telegram va Google Drive (Yashirin)")
             val token = input("Bot token", secret = true, value = store.secret("token") ?: "")
-            val chat = input("Guruh / Kanal chat ID (masalan -100...)", value = store.secret("chat_id") ?: "")
-            val user = input("Shaxsiy Telegram ID (parol tiklash uchun)", value = store.secret("user_id") ?: "")
-            val drive = input("Google Drive Web App URL (ixtiyoriy)", value = store.secret("drive_url") ?: "")
+            val chat = input("Guruh / Kanal chat ID", secret = true, value = store.secret("chat_id") ?: "")
+            val user = input("Shaxsiy Telegram ID (tiklash uchun)", secret = true, value = store.secret("user_id") ?: "")
+            val drive = input("Google Drive Web App URL (ixtiyoriy)", secret = true, value = store.secret("drive_url") ?: "")
+
+            val showSecretsCb = CheckBox(this@MainActivity).apply {
+                text = "Kiritilgan ma'lumotlarni ko'rsatish"
+                isChecked = false
+            }
+            addView(showSecretsCb)
+            showSecretsCb.setOnCheckedChangeListener { _, visible ->
+                val mode = if (visible) {
+                    InputType.TYPE_CLASS_TEXT
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                listOf(token, chat, user, drive).forEach { field ->
+                    field.inputType = mode
+                    field.setSelection(field.text.length)
+                }
+            }
 
             val topicsCb = CheckBox(this@MainActivity).apply {
                 text = "Guruhda har kun uchun sana bilan Topic ochish"
                 isChecked = store.useTopics
             }
             addView(topicsCb)
-
-            section("3. Skanerlash oralig'i")
-            val rg = RadioGroup(this@MainActivity).apply { orientation = RadioGroup.HORIZONTAL }
-            val rb10 = RadioButton(this@MainActivity).apply { text = "10 daq"; id = 10 }
-            val rb15 = RadioButton(this@MainActivity).apply { text = "15 daq"; id = 15 }
-            val rb30 = RadioButton(this@MainActivity).apply { text = "30 daq"; id = 30 }
-            rg.addView(rb10)
-            rg.addView(rb15)
-            rg.addView(rb30)
-            when (store.intervalMinutes) {
-                10 -> rb10.isChecked = true
-                30 -> rb30.isChecked = true
-                else -> rb15.isChecked = true
-            }
-            addView(rg)
 
             fun save(): Boolean {
                 val t = token.text.toString().trim()
@@ -523,17 +501,12 @@ class MainActivity : AppCompatActivity() {
 
                 store.folder = folder.text.toString().trim().ifEmpty { "Recordings/Call" }
                 store.useTopics = topicsCb.isChecked
-                store.intervalMinutes = when (rg.checkedRadioButtonId) {
-                    10 -> 10
-                    30 -> 30
-                    else -> 15
-                }
                 return true
             }
 
             button("Saqlash") {
                 if (save()) {
-                    if (store.enabled) Jobs.enable(this@MainActivity, store.intervalMinutes)
+                    if (store.enabled) Jobs.enable(this@MainActivity)
                     refreshStatus()
                     toast("Saqlandi")
                 }
@@ -554,7 +527,7 @@ class MainActivity : AppCompatActivity() {
                 }.start()
             }
 
-            section("4. Ruxsatlar va Orqa fon (Bildirishnomasiz jim)")
+            section("3. Ruxsatlar va Orqa fon (Har 20 daqiqada jim)")
             button("1) Fayllarga ruxsat berish") { openAllFilesSettings() }
             button("2) Batareya sozlamasi (Cheklanmagan qiling)") {
                 suppressNextLock = true
@@ -562,7 +535,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val auto = SwitchCompat(this@MainActivity).apply {
-                text = "Avtomatik yuborish (orqa fonda jim)"
+                text = "Avtomatik yuborish (har 20 daqiqada jim)"
                 isChecked = store.enabled
                 setPadding(0, dp(8), 0, dp(8))
             }
@@ -579,7 +552,7 @@ class MainActivity : AppCompatActivity() {
                         return@setOnCheckedChangeListener
                     }
                     store.enabled = true
-                    Jobs.enable(this@MainActivity, store.intervalMinutes)
+                    Jobs.enable(this@MainActivity)
                 } else {
                     store.enabled = false
                     Jobs.disable(this@MainActivity)
@@ -634,7 +607,7 @@ class MainActivity : AppCompatActivity() {
 
             button("Holatni yangilash") { refreshStatus() }
 
-            section("5. Xavfsizlik (Parol)")
+            section("4. Xavfsizlik (Parol)")
             if (biometricAvailable()) {
                 val bio = SwitchCompat(this@MainActivity).apply {
                     text = "Barmoq izi bilan kirish"
@@ -645,15 +618,10 @@ class MainActivity : AppCompatActivity() {
                 bio.setOnCheckedChangeListener { _, on -> store.biometric = on }
             }
 
-            if (store.hasPassword()) {
-                button("Parolni o'zgartirish") { showSetPasswordScreen(requireCurrent = true) }
-                button("Parolni o'chirish") { showRemovePasswordScreen() }
-                button("Hozir qulflash") {
-                    unlocked = false
-                    showEntry()
-                }
-            } else {
-                button("Parol o'rnatish") { showSetPasswordScreen(requireCurrent = false) }
+            button("Parolni o'zgartirish") { showSetPasswordScreen(requireCurrent = true) }
+            button("Hozir qulflash") {
+                unlocked = false
+                showEntry()
             }
 
             refreshStatus()
