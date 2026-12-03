@@ -21,6 +21,15 @@ object FileSync {
         cancelRequested = true
     }
 
+    private fun sleepInterruptible(ms: Long) {
+        var slept = 0L
+        while (slept < ms && !cancelRequested) {
+            val step = minOf(200L, ms - slept)
+            Thread.sleep(step)
+            slept += step
+        }
+    }
+
     private fun dayName(millis: Long): String =
         SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date(millis))
 
@@ -156,7 +165,7 @@ object FileSync {
                         tgDone = true
                     } catch (e: Telegram.ApiException) {
                         if (e.code == 429 && e.retryAfter in 1..20 && attempts < 2) {
-                            Thread.sleep((e.retryAfter + 1) * 1000L)
+                            sleepInterruptible((e.retryAfter + 1) * 1000L)
                         } else {
                             store.lastError = "Telegram: ${e.message}"
                             if (e.code == 429) retry = true
@@ -164,7 +173,7 @@ object FileSync {
                         }
                     } catch (e: IOException) {
                         if (attempts < 2 && !cancelRequested) {
-                            Thread.sleep(2500L)
+                            sleepInterruptible(2500L)
                         } else {
                             store.lastError = "Internet xatosi: ${e.message}"
                             retry = true
@@ -187,7 +196,7 @@ object FileSync {
                         driveDone = true
                     } catch (e: IOException) {
                         if (attempts < 2 && !cancelRequested) {
-                            Thread.sleep(2500L)
+                            sleepInterruptible(2500L)
                         } else {
                             store.lastError = "Drive internet xatosi: ${e.message}"
                             retry = true
@@ -207,7 +216,7 @@ object FileSync {
             }
 
             if (!cancelRequested) {
-                Thread.sleep(500L)
+                sleepInterruptible(500L)
             }
         }
 

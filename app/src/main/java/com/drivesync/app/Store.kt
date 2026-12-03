@@ -35,10 +35,6 @@ class Store(ctx: Context) {
         get() = p.getLong("start", 0L)
         set(v) { p.edit().putLong("start", v).apply() }
 
-    var intervalMinutes: Int
-        get() = p.getInt("interval_min", 15)
-        set(v) { p.edit().putInt("interval_min", v).apply() }
-
     var enabled: Boolean
         get() = p.getBoolean("enabled", false)
         set(v) { p.edit().putBoolean("enabled", v).apply() }

@@ -103,6 +103,11 @@ class MainActivity : AppCompatActivity() {
         if (unlocked) refreshStatus()
     }
 
+    override fun onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
     // ================= UI yordamchilari =================
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -251,7 +256,9 @@ class MainActivity : AppCompatActivity() {
                 button("Barmoq izi bilan kirish") { promptBiometric() }
             }
             button("Parolni unutdim") { showRecovery() }
-            if (store.biometric && biometricAvailable()) promptBiometric()
+            if (store.biometric && biometricAvailable()) {
+                uiHandler.post { promptBiometric() }
+            }
         }
     }
 
@@ -317,7 +324,7 @@ class MainActivity : AppCompatActivity() {
                         Telegram.sendMessage(token, uid, "🔐 DriveSync tiklash kodi: $code\n⏱ 10 daqiqa amal qiladi.")
                         "Kod shaxsiy Telegramingizga yuborildi."
                     } catch (e: Exception) {
-                        "Yuborib bo'lmadi: ${e.message}"
+                        "Yuborib bo'lmadi: ${(e.message ?: "Xato").replace(token, "***")}"
                     }
                     runOnUiThread { msg.text = r }
                 }.start()
@@ -457,6 +464,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 listOf(token, chat, user, drive).forEach { field ->
                     field.inputType = mode
+                    field.typeface = Typeface.DEFAULT
                     field.setSelection(field.text.length)
                 }
             }
@@ -521,7 +529,7 @@ class MainActivity : AppCompatActivity() {
                         Telegram.sendMessage(t, c, "✅ DriveSync guruhga muvaffaqiyatli ulandi.")
                         "Test xabar yuborildi"
                     } catch (e: Exception) {
-                        "Xato: ${e.message}"
+                        "Xato: ${(e.message ?: "Noma'lum").replace(t, "***")}"
                     }
                     runOnUiThread { toast(r) }
                 }.start()
@@ -603,6 +611,10 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }.start()
+            }
+            if (manualSyncActive) {
+                scanBtn.text = "Yuklashni to'xtatish (Stop)"
+                scanBtn.setBackgroundColor(Color.parseColor("#D32F2F"))
             }
 
             button("Holatni yangilash") { refreshStatus() }
