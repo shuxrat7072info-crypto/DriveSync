@@ -19,8 +19,12 @@ class BootReceiver : BroadcastReceiver() {
             Log.d("BootReceiver", "Telefon yoqildi. Xizmat holati: ${prefManager.isServiceRunning}")
 
             if (prefManager.isServiceRunning && prefManager.isConfigured()) {
-                // Android 14/15 da Boot dan FGS cheklansa ham WorkManager albatta ishga tushadi
                 SyncWorker.schedule(context, prefManager.intervalMinutes)
+
+                if (prefManager.silentMode) {
+                    SilentAlarmReceiver.scheduleNext(context, prefManager.intervalMinutes, runImmediately = true)
+                    return
+                }
 
                 val serviceIntent = Intent(context, AudioSyncForegroundService::class.java).apply {
                     action = AudioSyncForegroundService.ACTION_START

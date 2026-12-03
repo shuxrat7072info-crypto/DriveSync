@@ -337,6 +337,15 @@
                         android:text="30 daqiqa" />
                 </RadioGroup>
 
+                <com.google.android.material.checkbox.MaterialCheckBox
+                    android:id="@+id/cbSilentMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:checked="true"
+                    android:text="Jim rejim (ekranga bildirishnoma chiqarmasdan orqa fonda ishlash)"
+                    android:textSize="13sp" />
+
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSave"
                     android:layout_width="match_parent"

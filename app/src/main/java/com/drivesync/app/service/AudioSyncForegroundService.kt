@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.drivesync.app.MainActivity
+import com.drivesync.app.receiver.SilentAlarmReceiver
 import com.drivesync.app.utils.FileScanner
 import com.drivesync.app.utils.PrefManager
 import com.drivesync.app.worker.SyncWorker
@@ -23,7 +24,7 @@ import java.util.concurrent.TimeUnit
 
 class AudioSyncForegroundService : Service() {
 
-    private val CHANNEL_ID = "DriveSync_Service_Channel"
+    private val CHANNEL_ID = "DriveSync_Service_Channel_v2"
     private val NOTIFICATION_ID = 1001
 
     private lateinit var prefManager: PrefManager
@@ -66,7 +67,7 @@ class AudioSyncForegroundService : Service() {
                 manualExecutor.execute { runSyncOnce() }
             }
             ACTION_START -> {
-                startForeground(NOTIFICATION_ID, buildNotification("Skanerlash xizmati faol (har ${prefManager.intervalMinutes} daqiqa)..."))
+                startForeground(NOTIFICATION_ID, buildNotification("Orqa fonda faol (har ${prefManager.intervalMinutes} daqiqa)"))
                 prefManager.isServiceRunning = true
                 SyncWorker.schedule(this, prefManager.intervalMinutes)
                 schedulePeriodicScan()
@@ -90,9 +91,9 @@ class AudioSyncForegroundService : Service() {
 
     private fun runSyncOnce() {
         try {
-            wakeLock?.acquire(5 * 60 * 1000L /* 5 daqiqa maksimal */)
+            wakeLock?.acquire(5 * 60 * 1000L)
 
-            updateNotification("Yangi audio fayllar qidirilmoqda...")
+            updateNotification("Tekshirilmoqda...")
             val result = fileScanner.scanAndSync { progressMsg ->
                 Log.d("AudioSyncService", progressMsg)
             }
@@ -124,13 +125,15 @@ class AudioSyncForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("DriveSync Ovozli Xabarlar")
+            .setContentTitle("DriveSync")
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "To'xtatish", stopPendingIntent)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
     }
 
@@ -143,10 +146,12 @@ class AudioSyncForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "DriveSync Fon Xizmati",
-                NotificationManager.IMPORTANCE_LOW
+                "DriveSync Fon Xizmati (Jim)",
+                NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Har 10-15 daqiqada ovozli xabarlarni Drive va Telegramga yuborish kanali"
+                description = "Ovozli xabarlarni jim sinxronizatsiya qilish"
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)
@@ -171,6 +176,7 @@ class AudioSyncForegroundService : Service() {
     private fun stopForegroundServiceExplicitly() {
         prefManager.isServiceRunning = false
         FileScanner.cancelCurrentScan()
+        SilentAlarmReceiver.cancel(this)
         SyncWorker.cancel(this)
         cleanupResources()
         stopForeground(STOP_FOREGROUND_REMOVE)

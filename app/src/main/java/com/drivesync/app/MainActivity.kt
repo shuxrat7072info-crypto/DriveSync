@@ -19,9 +19,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.drivesync.app.databinding.ActivityMainBinding
+import com.drivesync.app.receiver.SilentAlarmReceiver
 import com.drivesync.app.service.AudioSyncForegroundService
 import com.drivesync.app.utils.FileScanner
 import com.drivesync.app.utils.PrefManager
+import com.drivesync.app.worker.SyncWorker
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -54,7 +56,7 @@ class MainActivity : AppCompatActivity() {
         if (isGranted) {
             log("Bildirishnomalarga ruxsat berildi.")
         } else {
-            log("Diqqat: Bildirishnoma ruxsati berilmadi. Fon xizmati to'xtab qolishi mumkin.")
+            log("Diqqat: Bildirishnoma ruxsati berilmadi.")
         }
     }
 
@@ -80,6 +82,7 @@ class MainActivity : AppCompatActivity() {
         binding.etBotToken.setText(prefManager.botToken)
         binding.etChatId.setText(prefManager.chatId)
         binding.cbEnableTopics.isChecked = prefManager.enableTopics
+        binding.cbSilentMode.isChecked = prefManager.silentMode
         binding.etDriveUrl.setText(prefManager.driveUrl)
         binding.tvSelectedDate.text = "Tanlangan sana: ${prefManager.filterStartDateStr}"
 
@@ -117,14 +120,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnSave.setOnClickListener {
             saveSettings()
             if (prefManager.isServiceRunning && prefManager.isConfigured()) {
-                val refreshIntent = Intent(this, AudioSyncForegroundService::class.java).apply {
-                    action = AudioSyncForegroundService.ACTION_START
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(refreshIntent)
-                } else {
-                    startService(refreshIntent)
-                }
+                applyRunningServiceMode()
                 updateServiceStatusUI()
             }
             Toast.makeText(this, "Sozlamalar saqlandi!", Toast.LENGTH_SHORT).show()
@@ -212,6 +208,7 @@ class MainActivity : AppCompatActivity() {
         prefManager.botToken = binding.etBotToken.text.toString().trim()
         prefManager.chatId = binding.etChatId.text.toString().trim()
         prefManager.enableTopics = binding.cbEnableTopics.isChecked
+        prefManager.silentMode = binding.cbSilentMode.isChecked
         prefManager.driveUrl = binding.etDriveUrl.text.toString().trim()
 
         prefManager.intervalMinutes = when (binding.rgInterval.checkedRadioButtonId) {
@@ -276,41 +273,56 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyRunningServiceMode() {
+        if (prefManager.silentMode) {
+            // Bildirishnomali ForegroundService ni to'xtatib, faqat jim orqa fon rejimga o'tamiz
+            stopService(Intent(this, AudioSyncForegroundService::class.java))
+            SyncWorker.schedule(this, prefManager.intervalMinutes)
+            SilentAlarmReceiver.scheduleNext(this, prefManager.intervalMinutes, runImmediately = true)
+        } else {
+            SilentAlarmReceiver.cancel(this)
+            val serviceIntent = Intent(this, AudioSyncForegroundService::class.java).apply {
+                action = AudioSyncForegroundService.ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+        }
+    }
+
     private fun startSyncService() {
         if (!validateBeforeRun()) return
 
         checkBatteryOptimization()
-
-        val serviceIntent = Intent(this, AudioSyncForegroundService::class.java).apply {
-            action = AudioSyncForegroundService.ACTION_START
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
-        }
-
         prefManager.isServiceRunning = true
+        applyRunningServiceMode()
         updateServiceStatusUI()
-        log("Avtomatik fon xizmati yoqildi (Oraliq: ${prefManager.intervalMinutes} daqiqa).")
+
+        if (prefManager.silentMode) {
+            log("Jim rejim yoqildi: bildirishnomasiz orqa fonda har ${prefManager.intervalMinutes} daqiqada skanerlanadi.")
+        } else {
+            log("Avtomatik fon xizmati yoqildi (Oraliq: ${prefManager.intervalMinutes} daqiqa).")
+        }
     }
 
     private fun stopSyncService() {
         FileScanner.cancelCurrentScan()
-        val serviceIntent = Intent(this, AudioSyncForegroundService::class.java).apply {
-            action = AudioSyncForegroundService.ACTION_STOP
-        }
-        startService(serviceIntent)
-
         prefManager.isServiceRunning = false
+        SilentAlarmReceiver.cancel(this)
+        SyncWorker.cancel(this)
+
+        stopService(Intent(this, AudioSyncForegroundService::class.java))
+
         updateServiceStatusUI()
         log("Avtomatik xizmat to'xtatildi.")
     }
 
     private fun updateServiceStatusUI() {
         if (prefManager.isServiceRunning) {
-            binding.tvServiceStatus.text = "Xizmat faol: Har ${prefManager.intervalMinutes} daqiqada yangi fayllar skanerlanmoqda"
+            val modeText = if (prefManager.silentMode) "Jim rejim (bildirishnomasiz)" else "Fon xizmati"
+            binding.tvServiceStatus.text = "$modeText faol: Har ${prefManager.intervalMinutes} daqiqada skanerlanmoqda"
             binding.tvServiceStatus.setTextColor(ContextCompat.getColor(this, R.color.accent))
             binding.btnToggleService.text = "Avtomatik xizmatni to'xtatish"
             binding.btnToggleService.setBackgroundColor(ContextCompat.getColor(this, R.color.danger))

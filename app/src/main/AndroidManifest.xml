@@ -54,6 +54,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- Silent background timer receiver -->
+        <receiver
+            android:name=".receiver.SilentAlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
     </application>
 
 </manifest>
