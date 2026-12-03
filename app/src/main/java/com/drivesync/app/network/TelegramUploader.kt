@@ -46,6 +46,13 @@ class TelegramUploader {
         }
     }
 
+    private fun sanitizeError(e: Exception, botToken: String): Exception {
+        val msg = (e.message ?: e.javaClass.simpleName).let {
+            if (botToken.isNotBlank()) it.replace(botToken, "***") else it
+        }
+        return Exception(msg)
+    }
+
     /**
      * Guruh ichida kunlik sana bilan Topic (Mavzu) ochish
      */
@@ -85,16 +92,16 @@ class TelegramUploader {
                     }
                 }
             } catch (e: IOException) {
-                lastError = e
+                lastError = sanitizeError(e, botToken)
                 if (attempt < 3) {
                     try {
                         Thread.sleep(2000L)
                     } catch (_: InterruptedException) {
-                        return Result.failure(e)
+                        return Result.failure(lastError)
                     }
                 }
             } catch (e: Exception) {
-                return Result.failure(e)
+                return Result.failure(sanitizeError(e, botToken))
             }
         }
         return Result.failure(lastError)
@@ -151,16 +158,16 @@ class TelegramUploader {
                     }
                 }
             } catch (e: IOException) {
-                lastError = e
+                lastError = sanitizeError(e, botToken)
                 if (attempt < 3) {
                     try {
                         Thread.sleep(2500L)
                     } catch (_: InterruptedException) {
-                        return Result.failure(e)
+                        return Result.failure(lastError)
                     }
                 }
             } catch (e: Exception) {
-                return Result.failure(e)
+                return Result.failure(sanitizeError(e, botToken))
             }
         }
         return Result.failure(lastError)

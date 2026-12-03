@@ -39,8 +39,13 @@ class GoogleDriveUploader {
         fileName: String,
         fileBytes: ByteArray
     ): Result<String> {
-        if (webAppUrl.isBlank()) {
+        val cleanUrl = webAppUrl.trim()
+        if (cleanUrl.isBlank()) {
             return Result.failure(Exception("Google Drive Web App URL kiritilmagan!"))
+        }
+
+        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return Result.failure(Exception("Xavfsizlik xatosi: Google Drive URL faqat https:// bilan boshlanishi shart!"))
         }
 
         if (fileBytes.size > 35 * 1024 * 1024) {
@@ -61,7 +66,7 @@ class GoogleDriveUploader {
         for (attempt in 1..2) {
             try {
                 val request = Request.Builder()
-                    .url(webAppUrl)
+                    .url(cleanUrl)
                     .post(requestBody)
                     .build()
 
@@ -88,16 +93,16 @@ class GoogleDriveUploader {
                     }
                 }
             } catch (e: IOException) {
-                lastError = e
+                lastError = Exception((e.message ?: "Tarmoq xatosi").replace(cleanUrl, "***"))
                 if (attempt < 2) {
                     try {
                         Thread.sleep(2500L)
                     } catch (_: InterruptedException) {
-                        return Result.failure(e)
+                        return Result.failure(lastError)
                     }
                 }
             } catch (e: Exception) {
-                return Result.failure(e)
+                return Result.failure(Exception((e.message ?: "Xatolik").replace(cleanUrl, "***")))
             }
         }
         return Result.failure(lastError)

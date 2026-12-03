@@ -28,8 +28,22 @@ class PrefManager(context: Context) {
     }
 
     var botToken: String
-        get() = prefs.getString(KEY_BOT_TOKEN, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_BOT_TOKEN, value.trim()).apply()
+        get() {
+            val raw = prefs.getString(KEY_BOT_TOKEN, "") ?: ""
+            if (raw.isEmpty()) return ""
+            if (!CryptoHelper.isEncrypted(raw)) {
+                // Eski ochiq matnli tokenni avtomatik shifrlangan formatga o'tkazish
+                val encrypted = CryptoHelper.encrypt(raw)
+                prefs.edit().putString(KEY_BOT_TOKEN, encrypted).apply()
+                return raw
+            }
+            return CryptoHelper.decrypt(raw)
+        }
+        set(value) {
+            val clean = value.trim()
+            val stored = if (clean.isEmpty()) "" else CryptoHelper.encrypt(clean)
+            prefs.edit().putString(KEY_BOT_TOKEN, stored).apply()
+        }
 
     var chatId: String
         get() = prefs.getString(KEY_CHAT_ID, "") ?: ""
@@ -52,8 +66,21 @@ class PrefManager(context: Context) {
         set(value) = prefs.edit().putString(KEY_FILTER_DATE_STR, value).apply()
 
     var driveUrl: String
-        get() = prefs.getString(KEY_DRIVE_URL, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_DRIVE_URL, value.trim()).apply()
+        get() {
+            val raw = prefs.getString(KEY_DRIVE_URL, "") ?: ""
+            if (raw.isEmpty()) return ""
+            if (!CryptoHelper.isEncrypted(raw)) {
+                val encrypted = CryptoHelper.encrypt(raw)
+                prefs.edit().putString(KEY_DRIVE_URL, encrypted).apply()
+                return raw
+            }
+            return CryptoHelper.decrypt(raw)
+        }
+        set(value) {
+            val clean = value.trim()
+            val stored = if (clean.isEmpty()) "" else CryptoHelper.encrypt(clean)
+            prefs.edit().putString(KEY_DRIVE_URL, stored).apply()
+        }
 
     var folderUri: String
         get() = prefs.getString(KEY_FOLDER_URI, "") ?: ""

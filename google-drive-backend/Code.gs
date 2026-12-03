@@ -13,15 +13,27 @@
  */
 
 // Ixtiyoriy: Agar fayllar alohida papkaga tushishini xohlasangiz, papka linkidagi ID-ni qo'ying.
-// Masalan: https://drive.google.com/drive/folders/1a2b3c4d5e... -> ID: "1a2b3c4d5e..."
-var FOLDER_ID = ""; 
+var FOLDER_ID = "";
+
+// Ixtiyoriy xavfsizlik kaliti (agar xohlasangiz, maxfiy so'z yozing va ilova yuborishini moslang)
+var SECRET_TOKEN = "";
 
 function doPost(e) {
   try {
     var contents = e.postData.contents;
     var data = JSON.parse(contents);
 
-    var fileName = data.filename || ("Voice_" + new Date().getTime() + ".m4a");
+    if (SECRET_TOKEN && SECRET_TOKEN.trim() !== "") {
+      if (data.token !== SECRET_TOKEN.trim()) {
+        return ContentService.createTextOutput(JSON.stringify({
+          status: "error",
+          message: "Unauthorized"
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+    }
+
+    var rawName = data.filename || ("Voice_" + new Date().getTime() + ".m4a");
+    var fileName = String(rawName).replace(/[\\/:*?"<>|\x00-\x1F]/g, "_").slice(0, 180);
     var mimeType = data.mimeType || "audio/mp4";
     var base64Data = data.base64;
 
