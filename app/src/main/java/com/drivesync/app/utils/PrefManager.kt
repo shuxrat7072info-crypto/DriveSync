@@ -21,6 +21,8 @@ class PrefManager(context: Context) {
         private const val KEY_INTERVAL = "interval_minutes"
         private const val KEY_SERVICE_RUNNING = "is_service_running"
         private const val KEY_SYNCED_FILES = "synced_files_set"
+        private const val KEY_TG_PARTIAL = "synced_tg_partial_set"
+        private const val KEY_DRIVE_PARTIAL = "synced_drive_partial_set"
         private const val KEY_LAST_SYNC = "last_sync_time"
         private const val PREFIX_TOPIC = "topic_date_"
     }
@@ -81,10 +83,53 @@ class PrefManager(context: Context) {
     }
 
     @Synchronized
+    fun isTgSynced(fileName: String, fileLength: Long): Boolean {
+        val key = "${fileName}_$fileLength"
+        if (getSyncedFiles().contains(key)) return true
+        val tgPartial = prefs.getStringSet(KEY_TG_PARTIAL, emptySet()) ?: emptySet()
+        return tgPartial.contains(key)
+    }
+
+    @Synchronized
+    fun isDriveSynced(fileName: String, fileLength: Long): Boolean {
+        val key = "${fileName}_$fileLength"
+        if (getSyncedFiles().contains(key)) return true
+        val drivePartial = prefs.getStringSet(KEY_DRIVE_PARTIAL, emptySet()) ?: emptySet()
+        return drivePartial.contains(key)
+    }
+
+    @Synchronized
+    fun markTgSynced(fileName: String, fileLength: Long) {
+        val key = "${fileName}_$fileLength"
+        val current = HashSet(prefs.getStringSet(KEY_TG_PARTIAL, emptySet()) ?: emptySet())
+        current.add(key)
+        prefs.edit().putStringSet(KEY_TG_PARTIAL, current).apply()
+    }
+
+    @Synchronized
+    fun markDriveSynced(fileName: String, fileLength: Long) {
+        val key = "${fileName}_$fileLength"
+        val current = HashSet(prefs.getStringSet(KEY_DRIVE_PARTIAL, emptySet()) ?: emptySet())
+        current.add(key)
+        prefs.edit().putStringSet(KEY_DRIVE_PARTIAL, current).apply()
+    }
+
+    @Synchronized
     fun markFileSynced(fileName: String, fileLength: Long) {
+        val key = "${fileName}_$fileLength"
         val current = HashSet(getSyncedFiles())
-        current.add("${fileName}_$fileLength")
-        prefs.edit().putStringSet(KEY_SYNCED_FILES, current).apply()
+        current.add(key)
+
+        val tgPartial = HashSet(prefs.getStringSet(KEY_TG_PARTIAL, emptySet()) ?: emptySet())
+        val drivePartial = HashSet(prefs.getStringSet(KEY_DRIVE_PARTIAL, emptySet()) ?: emptySet())
+        tgPartial.remove(key)
+        drivePartial.remove(key)
+
+        prefs.edit()
+            .putStringSet(KEY_SYNCED_FILES, current)
+            .putStringSet(KEY_TG_PARTIAL, tgPartial)
+            .putStringSet(KEY_DRIVE_PARTIAL, drivePartial)
+            .apply()
     }
 
     @Synchronized

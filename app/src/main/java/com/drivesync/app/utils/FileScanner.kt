@@ -30,6 +30,7 @@ class FileScanner(private val context: Context) {
 
         private const val MIN_VALID_TIMESTAMP_MS = 946684800000L // 2000-01-01
         private const val TELEGRAM_MAX_BYTES = 49L * 1024L * 1024L // ~49 MB
+        private const val ACTIVE_RECORDING_GRACE_MS = 30_000L // 30 soniya ichida o'zgargan fayl hali yozilayotgan bo'lishi mumkin
 
         fun cancelCurrentScan() {
             isCancelled = true
@@ -84,7 +85,6 @@ class FileScanner(private val context: Context) {
 
     private fun extractDateFromFileName(fileName: String): ParsedDateTime? {
         return try {
-            // 1. YYYYMMDD_HHMMSS yoki YYYYMMDD
             val regexFullWithTime = Regex("""(?<!\d)(202\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\s-]([01]\d|2[0-3])([0-5]\d)([0-5]\d)(?:\D|$)""")
             regexFullWithTime.find(fileName)?.let { m ->
                 val (y, mo, d, h, mi, s) = m.destructured
@@ -97,28 +97,24 @@ class FileScanner(private val context: Context) {
                 return ParsedDateTime(y.toInt(), mo.toInt(), d.toInt())
             }
 
-            // 2. YYYY-MM-DD yoki YYYY.MM.DD
             val regexIso = Regex("""(?<!\d)(202\d)[-._](0[1-9]|1[0-2])[-._](0[1-9]|[12]\d|3[01])(?!\d)""")
             regexIso.find(fileName)?.let { m ->
                 val (y, mo, d) = m.destructured
                 return ParsedDateTime(y.toInt(), mo.toInt(), d.toInt())
             }
 
-            // 3. DD.MM.YYYY yoki DD-MM-YYYY
             val regexDmy = Regex("""(?<!\d)(0[1-9]|[12]\d|3[01])[-._](0[1-9]|1[0-2])[-._](202\d)(?!\d)""")
             regexDmy.find(fileName)?.let { m ->
                 val (d, mo, y) = m.destructured
                 return ParsedDateTime(y.toInt(), mo.toInt(), d.toInt())
             }
 
-            // 4. Samsung standart juftlik: _YYMMDD_HHMMSS
             val regexShortWithTime = Regex("""(?:^|[_\s-])(2\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\s-]([01]\d|2[0-3])([0-5]\d)([0-5]\d)(?:\D|$)""")
             regexShortWithTime.find(fileName)?.let { m ->
                 val (y, mo, d, h, mi, s) = m.destructured
                 return ParsedDateTime(2000 + y.toInt(), mo.toInt(), d.toInt(), h.toInt(), mi.toInt(), s.toInt())
             }
 
-            // 5. Yolg'iz YYMMDD
             val regexShort = Regex("""(?:^|[_\s-])(2\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[_\s-.]|$)""")
             regexShort.find(fileName)?.let { m ->
                 val (y, mo, d) = m.destructured
@@ -306,6 +302,15 @@ class FileScanner(private val context: Context) {
         }
     }
 
+    private fun isFileFullySyncedForCurrentConfig(name: String, size: Long): Boolean {
+        if (prefManager.isFileSynced(name, size)) return true
+        val needTg = prefManager.isTelegramConfigured()
+        val needDrive = prefManager.isDriveConfigured()
+        val tgOk = !needTg || prefManager.isTgSynced(name, size)
+        val driveOk = !needDrive || prefManager.isDriveSynced(name, size)
+        return tgOk && driveOk
+    }
+
     fun scanAndSync(onProgress: ((String) -> Unit)? = null): ScanResult {
         synchronized(scanLock) {
             isCancelled = false
@@ -385,18 +390,25 @@ class FileScanner(private val context: Context) {
             }
 
             val filterStart = prefManager.filterStartDateMillis
+            val nowMs = System.currentTimeMillis()
 
             var uploadedCount = 0
             var failedCount = 0
             var skippedOldCount = 0
             var skippedAlreadySynced = 0
+            var skippedActiveRecording = 0
 
-            val eligibleFiles = audioList.filter {
-                if (filterStart > 0L && it.lastModified < filterStart) {
+            val eligibleFiles = audioList.filter { item ->
+                val normRawMod = if (item.rawModified in 1..99999999999L) item.rawModified * 1000L else item.rawModified
+                if (filterStart > 0L && item.lastModified < filterStart) {
                     skippedOldCount++
                     false
-                } else if (prefManager.isFileSynced(it.name, it.size)) {
+                } else if (isFileFullySyncedForCurrentConfig(item.name, item.size)) {
                     skippedAlreadySynced++
+                    false
+                } else if (normRawMod > 0L && (nowMs - normRawMod) in 0L..ACTIVE_RECORDING_GRACE_MS) {
+                    // Hozir yozilayotgan qo'ng'iroq bo'lishi mumkin — keyingi skanda to'liq holatda olinadi
+                    skippedActiveRecording++
                     false
                 } else {
                     true
@@ -409,11 +421,17 @@ class FileScanner(private val context: Context) {
             if (skippedAlreadySynced > 0) {
                 onProgress?.invoke("Oldin yuklangan $skippedAlreadySynced ta fayl o'tkazildi.")
             }
+            if (skippedActiveRecording > 0) {
+                onProgress?.invoke("Hozir yozilayotgan $skippedActiveRecording ta fayl yakunlanishi kutilmoqda.")
+            }
             onProgress?.invoke("Yuborilishi kerak bo'lgan yangi fayllar: ${eligibleFiles.size} ta.")
 
-            if (eligibleFiles.isEmpty()) {
+            if (eligibleFiles.isEmpty() && skippedAlreadySynced == 0 && skippedActiveRecording == 0) {
                 runFolderDiagnostics(filterStart, dayFormat, onProgress)
             }
+
+            val needTg = prefManager.isTelegramConfigured()
+            val needDrive = prefManager.isDriveConfigured()
 
             for ((index, file) in eligibleFiles.withIndex()) {
                 if (isCancelled) {
@@ -421,10 +439,19 @@ class FileScanner(private val context: Context) {
                     break
                 }
 
-                if (file.size > TELEGRAM_MAX_BYTES && prefManager.isTelegramConfigured()) {
-                    onProgress?.invoke("⚠️ ${file.name} juda katta (${file.size / (1024 * 1024)} MB). Telegram bot limiti: 50 MB.")
+                if (file.size <= 0L) {
+                    onProgress?.invoke("⚠️ Fayl bo'sh (0 KB): ${file.name}")
                     failedCount++
                     continue
+                }
+
+                val skipTgForSize = needTg && file.size > TELEGRAM_MAX_BYTES
+                if (skipTgForSize) {
+                    onProgress?.invoke("⚠️ ${file.name} juda katta (${file.size / (1024 * 1024)} MB). Telegram bot limiti: 50 MB.")
+                    if (!needDrive) {
+                        failedCount++
+                        continue
+                    }
                 }
 
                 onProgress?.invoke("Yuklanmoqda (${index + 1}/${eligibleFiles.size}): ${file.name} (${file.size / 1024} KB)...")
@@ -448,10 +475,10 @@ class FileScanner(private val context: Context) {
                     break
                 }
 
-                var tgSuccess = true
-                var driveSuccess = true
+                var tgOk = !needTg || skipTgForSize || prefManager.isTgSynced(file.name, file.size)
+                var driveOk = !needDrive || prefManager.isDriveSynced(file.name, file.size)
 
-                if (prefManager.isTelegramConfigured()) {
+                if (needTg && !skipTgForSize && !tgOk) {
                     val fileDate = if (file.lastModified > 0L) Date(file.lastModified) else Date()
                     val dateDayStr = dayFormat.format(fileDate)
                     var threadId: Int? = null
@@ -490,30 +517,45 @@ class FileScanner(private val context: Context) {
                         caption = caption,
                         messageThreadId = threadId
                     )
-                    if (tgRes.isFailure) {
+                    if (tgRes.isSuccess) {
+                        tgOk = true
+                        prefManager.markTgSynced(file.name, file.size)
+                    } else {
                         val err = tgRes.exceptionOrNull()?.message ?: "Xatolik"
                         onProgress?.invoke("❌ Telegram xatosi: $err")
-                        tgSuccess = false
                     }
                 }
 
-                if (prefManager.isDriveConfigured() && !isCancelled) {
+                if (needDrive && !driveOk) {
+                    if (isCancelled) {
+                        onProgress?.invoke("⏹ Yuklash to'xtatildi!")
+                        break
+                    }
                     val driveRes = googleDriveUploader.uploadFile(
                         webAppUrl = prefManager.driveUrl,
                         fileName = file.name,
                         fileBytes = fileBytes
                     )
-                    if (driveRes.isFailure) {
+                    if (driveRes.isSuccess) {
+                        driveOk = true
+                        prefManager.markDriveSynced(file.name, file.size)
+                    } else {
                         val err = driveRes.exceptionOrNull()?.message ?: "Drive xatosi"
                         onProgress?.invoke("❌ Drive xatosi: $err")
-                        driveSuccess = false
                     }
                 }
 
-                if (tgSuccess && driveSuccess) {
+                if (tgOk && driveOk && !skipTgForSize) {
                     prefManager.markFileSynced(file.name, file.size)
                     uploadedCount++
                     onProgress?.invoke("✅ Yuklandi: ${file.name}")
+                } else if (tgOk || driveOk) {
+                    if (skipTgForSize && driveOk) {
+                        uploadedCount++
+                        onProgress?.invoke("✅ Drivega yuklandi (Telegram 50 MB limit): ${file.name}")
+                    } else {
+                        failedCount++
+                    }
                 } else {
                     failedCount++
                 }

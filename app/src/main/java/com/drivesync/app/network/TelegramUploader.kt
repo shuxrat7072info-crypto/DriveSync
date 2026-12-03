@@ -6,6 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -53,18 +54,17 @@ class TelegramUploader {
         chatId: String,
         topicName: String
     ): Result<Int> {
-        return try {
-            val jsonObject = JSONObject().apply {
-                put("chat_id", chatId)
-                put("name", topicName)
-            }
+        val jsonObject = JSONObject().apply {
+            put("chat_id", chatId)
+            put("name", topicName)
+        }
 
-            val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
-            val requestBody = jsonObject.toString().toRequestBody(mediaType)
+        val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
+        val requestBody = jsonObject.toString().toRequestBody(mediaType)
 
-            var attempt = 0
-            while (attempt < 2) {
-                attempt++
+        var lastError: Exception = Exception("Topic ochib bo'lmadi")
+        for (attempt in 1..3) {
+            try {
                 val request = Request.Builder()
                     .url("https://api.telegram.org/bot$botToken/createForumTopic")
                     .post(requestBody)
@@ -77,18 +77,27 @@ class TelegramUploader {
                         val threadId = json.getJSONObject("result").getInt("message_thread_id")
                         return Result.success(threadId)
                     }
-                    if (response.code == 429 && attempt < 2) {
+                    if (response.code == 429 && attempt < 3) {
                         val waitSec = extractRetryAfterSeconds(bodyString).coerceIn(1L, 30L)
                         Thread.sleep(waitSec * 1000L)
                     } else {
                         return Result.failure(Exception("Topic ochib bo'lmadi (${response.code}): $bodyString"))
                     }
                 }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 3) {
+                    try {
+                        Thread.sleep(2000L)
+                    } catch (_: InterruptedException) {
+                        return Result.failure(e)
+                    }
+                }
+            } catch (e: Exception) {
+                return Result.failure(e)
             }
-            Result.failure(Exception("Topic ochib bo'lmadi"))
-        } catch (e: Exception) {
-            Result.failure(e)
         }
+        return Result.failure(lastError)
     }
 
     /**
@@ -102,29 +111,28 @@ class TelegramUploader {
         caption: String? = null,
         messageThreadId: Int? = null
     ): Result<String> {
-        return try {
-            val mediaType = detectAudioMimeType(fileName).toMediaTypeOrNull()
-            val fileBody = audioBytes.toRequestBody(mediaType)
+        val mediaType = detectAudioMimeType(fileName).toMediaTypeOrNull()
+        val fileBody = audioBytes.toRequestBody(mediaType)
 
-            val multipartBuilder = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart("chat_id", chatId)
-                .addFormDataPart("audio", fileName, fileBody)
-                .addFormDataPart("title", fileName)
+        val multipartBuilder = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("chat_id", chatId)
+            .addFormDataPart("audio", fileName, fileBody)
+            .addFormDataPart("title", fileName)
 
-            if (messageThreadId != null && messageThreadId > 0) {
-                multipartBuilder.addFormDataPart("message_thread_id", messageThreadId.toString())
-            }
+        if (messageThreadId != null && messageThreadId > 0) {
+            multipartBuilder.addFormDataPart("message_thread_id", messageThreadId.toString())
+        }
 
-            if (!caption.isNullOrBlank()) {
-                multipartBuilder.addFormDataPart("caption", caption)
-            }
+        if (!caption.isNullOrBlank()) {
+            multipartBuilder.addFormDataPart("caption", caption)
+        }
 
-            val requestBody = multipartBuilder.build()
+        val requestBody = multipartBuilder.build()
 
-            var attempt = 0
-            while (attempt < 2) {
-                attempt++
+        var lastError: Exception = Exception("Telegramga yuklab bo'lmadi")
+        for (attempt in 1..3) {
+            try {
                 val request = Request.Builder()
                     .url("https://api.telegram.org/bot$botToken/sendAudio")
                     .post(requestBody)
@@ -135,17 +143,26 @@ class TelegramUploader {
                     if (response.isSuccessful && isTelegramOk(bodyString)) {
                         return Result.success("Telegramga muvaffaqiyatli yuklandi: $fileName")
                     }
-                    if (response.code == 429 && attempt < 2) {
+                    if (response.code == 429 && attempt < 3) {
                         val waitSec = extractRetryAfterSeconds(bodyString).coerceIn(1L, 35L)
                         Thread.sleep(waitSec * 1000L)
                     } else {
                         return Result.failure(Exception("Telegram xatosi (${response.code}): $bodyString"))
                     }
                 }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 3) {
+                    try {
+                        Thread.sleep(2500L)
+                    } catch (_: InterruptedException) {
+                        return Result.failure(e)
+                    }
+                }
+            } catch (e: Exception) {
+                return Result.failure(e)
             }
-            Result.failure(Exception("Telegramga yuklab bo'lmadi"))
-        } catch (e: Exception) {
-            Result.failure(e)
         }
+        return Result.failure(lastError)
     }
 }

@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,9 +45,22 @@ class MainActivity : AppCompatActivity() {
             contentResolver.takePersistableUriPermission(uri, takeFlags)
 
             prefManager.folderUri = uri.toString()
-            val docDir = DocumentFile.fromTreeUri(this, uri)
-            binding.tvSelectedFolder.text = "Tanlangan papka: ${docDir?.name ?: uri.path}"
-            log("Papka muvaffaqiyatli tanlandi: ${docDir?.name}")
+            val displayPath = formatFolderDisplay(uri)
+            binding.tvSelectedFolder.text = "Tanlangan papka: $displayPath"
+            log("Papka muvaffaqiyatli tanlandi: $displayPath")
+        }
+    }
+
+    private fun formatFolderDisplay(uri: Uri): String {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(uri)
+            if (docId.startsWith("primary:")) {
+                docId.removePrefix("primary:").ifBlank { "Ichki xotira" }
+            } else {
+                docId
+            }
+        } catch (_: Exception) {
+            DocumentFile.fromTreeUri(this, uri)?.name ?: uri.path ?: "Tanlangan"
         }
     }
 
@@ -88,8 +102,7 @@ class MainActivity : AppCompatActivity() {
 
         if (prefManager.folderUri.isNotEmpty()) {
             val uri = Uri.parse(prefManager.folderUri)
-            val docDir = DocumentFile.fromTreeUri(this, uri)
-            binding.tvSelectedFolder.text = "Tanlangan: ${docDir?.name ?: uri.path}"
+            binding.tvSelectedFolder.text = "Tanlangan: ${formatFolderDisplay(uri)}"
         }
 
         when (prefManager.intervalMinutes) {
