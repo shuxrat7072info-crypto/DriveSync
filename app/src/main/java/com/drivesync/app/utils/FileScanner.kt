@@ -19,6 +19,8 @@ class FileScanner(private val context: Context) {
     private val telegramUploader = TelegramUploader()
     private val googleDriveUploader = GoogleDriveUploader()
 
+    private val audioExtensions = setOf(".m4a", ".mp3", ".amr", ".aac", ".3ga", ".ogg", ".wav", ".opus")
+
     data class AudioItem(
         val uri: Uri,
         val name: String,
@@ -33,45 +35,132 @@ class FileScanner(private val context: Context) {
         val message: String
     )
 
+    private fun isAudioFileName(name: String): Boolean {
+        val dotIndex = name.lastIndexOf('.')
+        if (dotIndex == -1) return false
+        return audioExtensions.contains(name.substring(dotIndex).lowercase(Locale.ROOT))
+    }
+
+    private fun buildDateMillis(year: Int, month: Int, day: Int): Long {
+        val cal = Calendar.getInstance().apply {
+            set(year, month - 1, day, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
+
     /**
      * Samsung qo'ng'iroq yozuvlari nomidan yoki metadata'sidan aniq sanani aniqlash.
-     * Masalan: "Ali_+998901234567_261130_142015.m4a" yoki "Call_20261130_120000.m4a"
+     * Masalan: "Ali_+998901234567_261130_142015.m4a", "Call_20261130.m4a", "30.11.2026.m4a"
      */
     private fun resolveTimestamp(fileName: String, metaTime: Long): Long {
-        // 1. Fayl nomidan YYYYMMDD (masalan: 20261130) ni qidirish
         try {
+            // 1. YYYYMMDD (masalan: 20261130)
             val regexFull = Regex("""(?<!\d)(202\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)""")
-            val matchFull = regexFull.find(fileName)
-            if (matchFull != null) {
-                val (y, m, d) = matchFull.destructured
-                val cal = Calendar.getInstance().apply {
-                    set(y.toInt(), m.toInt() - 1, d.toInt(), 12, 0, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                return cal.timeInMillis
+            regexFull.find(fileName)?.let { match ->
+                val (y, m, d) = match.destructured
+                return buildDateMillis(y.toInt(), m.toInt(), d.toInt())
             }
 
-            // 2. Fayl nomidan YYMMDD (Samsung standart: _261130_ yoki nom_261130_) ni qidirish
-            val regexShort = Regex("""[_\s-](2\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\s-]""")
-            val matchShort = regexShort.find(fileName)
-            if (matchShort != null) {
-                val (y, m, d) = matchShort.destructured
-                val fullYear = 2000 + y.toInt()
-                val cal = Calendar.getInstance().apply {
-                    set(fullYear, m.toInt() - 1, d.toInt(), 12, 0, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                return cal.timeInMillis
+            // 2. YYYY-MM-DD yoki YYYY.MM.DD yoki YYYY_MM_DD
+            val regexIso = Regex("""(?<!\d)(202\d)[-._](0[1-9]|1[0-2])[-._](0[1-9]|[12]\d|3[01])(?!\d)""")
+            regexIso.find(fileName)?.let { match ->
+                val (y, m, d) = match.destructured
+                return buildDateMillis(y.toInt(), m.toInt(), d.toInt())
+            }
+
+            // 3. DD.MM.YYYY yoki DD-MM-YYYY
+            val regexDmy = Regex("""(?<!\d)(0[1-9]|[12]\d|3[01])[-._](0[1-9]|1[0-2])[-._](202\d)(?!\d)""")
+            regexDmy.find(fileName)?.let { match ->
+                val (d, m, y) = match.destructured
+                return buildDateMillis(y.toInt(), m.toInt(), d.toInt())
+            }
+
+            // 4. YYMMDD (Samsung standart: _261130_ yoki 261130_142015)
+            val regexShort = Regex("""(?:^|[_\s-])(2\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[_\s-.]|$)""")
+            regexShort.find(fileName)?.let { match ->
+                val (y, m, d) = match.destructured
+                return buildDateMillis(2000 + y.toInt(), m.toInt(), d.toInt())
             }
         } catch (e: Exception) {
             Log.w("FileScanner", "Nomdan sana olishda xato: $fileName", e)
         }
 
-        // 3. Agar nomda topilmasa, metadata vaqtidan foydalanish
+        // 5. Agar nomda topilmasa, metadata vaqtidan foydalanish
         if (metaTime in 1..99999999999L) {
-            return metaTime * 1000L // soniyada bo'lsa millisoniyaga o'tkazish
+            return metaTime * 1000L
         }
         return metaTime
+    }
+
+    private fun scanTreeCursor(
+        treeUri: Uri,
+        parentDocId: String,
+        audioList: MutableList<AudioItem>,
+        depth: Int = 0
+    ) {
+        if (depth > 3) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+
+        val subDirs = ArrayList<String>()
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+            while (cursor.moveToNext()) {
+                val docId = if (idCol != -1) cursor.getString(idCol) else continue
+                val name = if (nameCol != -1) cursor.getString(nameCol) else continue
+                val mime = if (mimeCol != -1) cursor.getString(mimeCol) else ""
+
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    subDirs.add(docId)
+                    continue
+                }
+
+                if (!isAudioFileName(name)) continue
+
+                val size = if (sizeCol != -1 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
+                val rawMod = if (modCol != -1 && !cursor.isNull(modCol)) cursor.getLong(modCol) else 0L
+                val mod = resolveTimestamp(name, rawMod)
+
+                val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                audioList.add(AudioItem(fileUri, name, size, mod))
+            }
+        }
+
+        for (subDocId in subDirs) {
+            scanTreeCursor(treeUri, subDocId, audioList, depth + 1)
+        }
+    }
+
+    private fun scanDocumentFileFallback(
+        directory: DocumentFile,
+        audioList: MutableList<AudioItem>,
+        depth: Int = 0
+    ) {
+        if (depth > 3) return
+        val files = directory.listFiles()
+        for (doc in files) {
+            if (doc.isDirectory) {
+                scanDocumentFileFallback(doc, audioList, depth + 1)
+                continue
+            }
+            val name = doc.name ?: continue
+            if (doc.isFile && isAudioFileName(name)) {
+                val mod = resolveTimestamp(name, doc.lastModified())
+                audioList.add(AudioItem(doc.uri, name, doc.length(), mod))
+            }
+        }
     }
 
     fun scanAndSync(onProgress: ((String) -> Unit)? = null): ScanResult {
@@ -89,46 +178,15 @@ class FileScanner(private val context: Context) {
             val audioList = ArrayList<AudioItem>()
             var usedFastCursor = false
 
-            // ContentResolver orqali tezkor indekslash
             try {
                 val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
-                val projection = arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_SIZE,
-                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
-                )
-
                 onProgress?.invoke("Fayllar tezkor indekslanmoqda...")
-                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                    val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                    val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-
-                    while (cursor.moveToNext()) {
-                        val docId = if (idCol != -1) cursor.getString(idCol) else continue
-                        val name = if (nameCol != -1) cursor.getString(nameCol) else continue
-                        val lower = name.lowercase()
-                        if (!lower.endsWith(".m4a") && !lower.endsWith(".mp3") && !lower.endsWith(".amr") && !lower.endsWith(".aac")) {
-                            continue
-                        }
-
-                        val size = if (sizeCol != -1) cursor.getLong(sizeCol) else 0L
-                        val rawMod = if (modCol != -1 && !cursor.isNull(modCol)) cursor.getLong(modCol) else 0L
-                        val mod = resolveTimestamp(name, rawMod)
-
-                        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        audioList.add(AudioItem(fileUri, name, size, mod))
-                    }
-                    usedFastCursor = true
-                }
+                scanTreeCursor(treeUri, treeDocId, audioList)
+                usedFastCursor = true
             } catch (e: Exception) {
                 Log.w("FileScanner", "Tezkor kursor xatosi, fallback ishlatiladi", e)
             }
 
-            // Fallback: DocumentFile
             if (!usedFastCursor) {
                 val directory = DocumentFile.fromTreeUri(context, treeUri)
                 if (directory == null || !directory.exists()) {
@@ -136,15 +194,7 @@ class FileScanner(private val context: Context) {
                     onProgress?.invoke("❌ $msg")
                     return ScanResult(0, 0, 0, msg)
                 }
-                val files = directory.listFiles() ?: emptyArray()
-                for (doc in files) {
-                    val name = doc.name ?: continue
-                    val lower = name.lowercase()
-                    if (doc.isFile && (lower.endsWith(".m4a") || lower.endsWith(".mp3") || lower.endsWith(".amr"))) {
-                        val mod = resolveTimestamp(name, doc.lastModified())
-                        audioList.add(AudioItem(doc.uri, name, doc.length(), mod))
-                    }
-                }
+                scanDocumentFileFallback(directory, audioList)
             }
 
             onProgress?.invoke("Jami audio fayllar: ${audioList.size} ta.")
