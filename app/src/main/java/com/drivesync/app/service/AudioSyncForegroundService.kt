@@ -170,6 +170,7 @@ class AudioSyncForegroundService : Service() {
 
     private fun stopForegroundServiceExplicitly() {
         prefManager.isServiceRunning = false
+        FileScanner.cancelCurrentScan()
         SyncWorker.cancel(this)
         cleanupResources()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -177,7 +178,6 @@ class AudioSyncForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        // Faqat resurslarni tozalaymiz, isServiceRunning holatini o'zgartirmaymiz (START_STICKY va BootReceiver uchun)
         cleanupResources()
         super.onDestroy()
     }

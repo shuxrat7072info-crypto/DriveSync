@@ -25,8 +25,15 @@ class FileScanner(private val context: Context) {
 
     companion object {
         private val scanLock = Any()
+        @Volatile
+        private var isCancelled = false
+
         private const val MIN_VALID_TIMESTAMP_MS = 946684800000L // 2000-01-01
         private const val TELEGRAM_MAX_BYTES = 49L * 1024L * 1024L // ~49 MB
+
+        fun cancelCurrentScan() {
+            isCancelled = true
+        }
     }
 
     data class AudioItem(
@@ -34,7 +41,8 @@ class FileScanner(private val context: Context) {
         val localFile: File?,
         val name: String,
         val size: Long,
-        var lastModified: Long
+        var lastModified: Long,
+        val rawModified: Long
     )
 
     data class ScanResult(
@@ -103,7 +111,7 @@ class FileScanner(private val context: Context) {
                 return ParsedDateTime(y.toInt(), mo.toInt(), d.toInt())
             }
 
-            // 4. Samsung standart juftlik: _YYMMDD_HHMMSS (vaqt bilan adashmaslik uchun avval juftlik qidiriladi)
+            // 4. Samsung standart juftlik: _YYMMDD_HHMMSS
             val regexShortWithTime = Regex("""(?:^|[_\s-])(2\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\s-]([01]\d|2[0-3])([0-5]\d)([0-5]\d)(?:\D|$)""")
             regexShortWithTime.find(fileName)?.let { m ->
                 val (y, mo, d, h, mi, s) = m.destructured
@@ -178,14 +186,16 @@ class FileScanner(private val context: Context) {
     }
 
     private fun scanLocalDir(dir: File, audioList: MutableList<AudioItem>, depth: Int = 0) {
-        if (depth > 3) return
+        if (depth > 3 || isCancelled) return
         val children = dir.listFiles() ?: return
         for (f in children) {
+            if (isCancelled) return
             if (f.isDirectory) {
                 scanLocalDir(f, audioList, depth + 1)
             } else if (f.isFile && isAudioFileName(f.name)) {
-                val mod = resolveTimestamp(f.name, f.lastModified())
-                audioList.add(AudioItem(null, f, f.name, f.length(), mod))
+                val rawMod = f.lastModified()
+                val mod = resolveTimestamp(f.name, rawMod)
+                audioList.add(AudioItem(null, f, f.name, f.length(), mod, rawMod))
             }
         }
     }
@@ -196,7 +206,7 @@ class FileScanner(private val context: Context) {
         audioList: MutableList<AudioItem>,
         depth: Int = 0
     ) {
-        if (depth > 3) return
+        if (depth > 3 || isCancelled) return
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -215,6 +225,7 @@ class FileScanner(private val context: Context) {
             val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
             while (cursor.moveToNext()) {
+                if (isCancelled) return
                 val docId = if (idCol != -1) cursor.getString(idCol) else continue
                 val name = if (nameCol != -1) cursor.getString(nameCol) else continue
                 val mime = if (mimeCol != -1 && !cursor.isNull(mimeCol)) cursor.getString(mimeCol) else ""
@@ -231,11 +242,12 @@ class FileScanner(private val context: Context) {
                 val mod = resolveTimestamp(name, rawMod)
 
                 val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                audioList.add(AudioItem(fileUri, null, name, size, mod))
+                audioList.add(AudioItem(fileUri, null, name, size, mod, rawMod))
             }
         }
 
         for (subDocId in subDirs) {
+            if (isCancelled) return
             scanTreeCursor(treeUri, subDocId, audioList, depth + 1)
         }
     }
@@ -245,17 +257,19 @@ class FileScanner(private val context: Context) {
         audioList: MutableList<AudioItem>,
         depth: Int = 0
     ) {
-        if (depth > 3) return
+        if (depth > 3 || isCancelled) return
         val files = directory.listFiles()
         for (doc in files) {
+            if (isCancelled) return
             if (doc.isDirectory) {
                 scanDocumentFileFallback(doc, audioList, depth + 1)
                 continue
             }
             val name = doc.name ?: continue
             if (doc.isFile && isAudioFileName(name)) {
-                val mod = resolveTimestamp(name, doc.lastModified())
-                audioList.add(AudioItem(doc.uri, null, name, doc.length(), mod))
+                val rawMod = doc.lastModified()
+                val mod = resolveTimestamp(name, rawMod)
+                audioList.add(AudioItem(doc.uri, null, name, doc.length(), mod, rawMod))
             }
         }
     }
@@ -267,7 +281,7 @@ class FileScanner(private val context: Context) {
             true
         }
         if (!hasFullAccess) {
-            onProgress?.invoke("ℹ️ To'liq tekshiruv uchun 'Barcha fayllarga ruxsat' berilmagan.")
+            onProgress?.invoke("⚠️ Diqqat: 'Barcha fayllarga ruxsat' yoqilmagan! Android SAF 9753 ta faylda cheklanishi mumkin.")
             return
         }
 
@@ -294,6 +308,7 @@ class FileScanner(private val context: Context) {
 
     fun scanAndSync(onProgress: ((String) -> Unit)? = null): ScanResult {
         synchronized(scanLock) {
+            isCancelled = false
             return scanAndSyncInternal(onProgress)
         }
     }
@@ -318,7 +333,6 @@ class FileScanner(private val context: Context) {
 
             val audioList = ArrayList<AudioItem>()
 
-            // 1. Agar to'g'ridan-to'g'ri fayl tizimi ruxsati bo'lsa, Linux File.listFiles() orqali 100% aniq o'qiymiz
             val localDir = resolveTreeUriToLocalDir(treeUri)
             if (localDir != null) {
                 onProgress?.invoke("To'g'ridan-to'g'ri papka: ${localDir.absolutePath}")
@@ -327,7 +341,7 @@ class FileScanner(private val context: Context) {
                 var usedFastCursor = false
                 try {
                     val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                    onProgress?.invoke("Fayllar SAF orqali indekslanmoqda ($treeDocId)...")
+                    onProgress?.invoke("SAF orqali tekshirilmoqda ($treeDocId)...")
                     scanTreeCursor(treeUri, treeDocId, audioList)
                     usedFastCursor = true
                 } catch (e: Exception) {
@@ -343,6 +357,12 @@ class FileScanner(private val context: Context) {
                     }
                     scanDocumentFileFallback(directory, audioList)
                 }
+            }
+
+            if (isCancelled) {
+                val msg = "Skanerlash to'xtatildi."
+                onProgress?.invoke("⏹ $msg")
+                return ScanResult(audioList.size, 0, 0, msg)
             }
 
             onProgress?.invoke("Jami audio fayllar: ${audioList.size} ta.")
@@ -391,11 +411,16 @@ class FileScanner(private val context: Context) {
             }
             onProgress?.invoke("Yuborilishi kerak bo'lgan yangi fayllar: ${eligibleFiles.size} ta.")
 
-            if (eligibleFiles.isEmpty() && skippedAlreadySynced == 0) {
+            if (eligibleFiles.isEmpty()) {
                 runFolderDiagnostics(filterStart, dayFormat, onProgress)
             }
 
             for ((index, file) in eligibleFiles.withIndex()) {
+                if (isCancelled) {
+                    onProgress?.invoke("⏹ Yuklash foydalanuvchi tomonidan to'xtatildi!")
+                    break
+                }
+
                 if (file.size > TELEGRAM_MAX_BYTES && prefManager.isTelegramConfigured()) {
                     onProgress?.invoke("⚠️ ${file.name} juda katta (${file.size / (1024 * 1024)} MB). Telegram bot limiti: 50 MB.")
                     failedCount++
@@ -416,6 +441,11 @@ class FileScanner(private val context: Context) {
                     onProgress?.invoke("⚠️ Fayl bo'sh yoki o'qib bo'lmadi: ${file.name}")
                     failedCount++
                     continue
+                }
+
+                if (isCancelled) {
+                    onProgress?.invoke("⏹ Yuklash to'xtatildi!")
+                    break
                 }
 
                 var tgSuccess = true
@@ -467,7 +497,7 @@ class FileScanner(private val context: Context) {
                     }
                 }
 
-                if (prefManager.isDriveConfigured()) {
+                if (prefManager.isDriveConfigured() && !isCancelled) {
                     val driveRes = googleDriveUploader.uploadFile(
                         webAppUrl = prefManager.driveUrl,
                         fileName = file.name,
@@ -489,14 +519,22 @@ class FileScanner(private val context: Context) {
                 }
 
                 if (index < eligibleFiles.size - 1) {
-                    Thread.sleep(600L)
+                    var slept = 0L
+                    while (slept < 600L && !isCancelled) {
+                        Thread.sleep(100L)
+                        slept += 100L
+                    }
                 }
             }
 
             val nowStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
             prefManager.lastSyncTime = "$nowStr ($uploadedCount ta yangi yuklandi)"
 
-            val resultMsg = "Skan yakunlandi [$nowStr]. Yangi: $uploadedCount ta, Xatolar: $failedCount ta."
+            val resultMsg = if (isCancelled) {
+                "To'xtatildi [$nowStr]. Yuklangan: $uploadedCount ta."
+            } else {
+                "Skan yakunlandi [$nowStr]. Yangi: $uploadedCount ta, Xatolar: $failedCount ta."
+            }
             onProgress?.invoke("🎉 $resultMsg")
             ScanResult(audioList.size, uploadedCount, failedCount, resultMsg)
         } catch (t: Throwable) {

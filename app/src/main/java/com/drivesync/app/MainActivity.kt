@@ -31,6 +31,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefManager: PrefManager
     private lateinit var fileScanner: FileScanner
+    @Volatile
+    private var isManualSyncRunning = false
 
     private val selectFolderLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -130,8 +132,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnSyncNow.setOnClickListener {
-            saveSettings()
-            ensureFullStorageAccessThen { runManualSync() }
+            if (isManualSyncRunning) {
+                FileScanner.cancelCurrentScan()
+                binding.btnSyncNow.isEnabled = false
+                binding.btnSyncNow.text = "To'xtatilmoqda..."
+                log("Yuklashni to'xtatish so'rovi yuborildi...")
+            } else {
+                saveSettings()
+                ensureFullStorageAccessThen { runManualSync() }
+            }
         }
 
         binding.btnToggleService.setOnClickListener {
@@ -234,7 +243,10 @@ class MainActivity : AppCompatActivity() {
     private fun runManualSync() {
         if (!validateBeforeRun()) return
 
-        binding.btnSyncNow.isEnabled = false
+        isManualSyncRunning = true
+        binding.btnSyncNow.text = "Yuklashni to'xtatish (Stop)"
+        binding.btnSyncNow.setBackgroundColor(ContextCompat.getColor(this, R.color.danger))
+        binding.btnSyncNow.setTextColor(ContextCompat.getColor(this, android.R.color.white))
         log("Qo'lda sinov skaneri boshlandi...")
 
         Executors.newSingleThreadExecutor().execute {
@@ -254,7 +266,11 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 runOnUiThread {
+                    isManualSyncRunning = false
                     binding.btnSyncNow.isEnabled = true
+                    binding.btnSyncNow.text = "Hozir sinab ko'rish (Test Sync)"
+                    binding.btnSyncNow.setBackgroundColor(ContextCompat.getColor(this, R.color.primary_dark))
+                    binding.btnSyncNow.setTextColor(ContextCompat.getColor(this, android.R.color.white))
                 }
             }
         }
@@ -281,6 +297,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopSyncService() {
+        FileScanner.cancelCurrentScan()
         val serviceIntent = Intent(this, AudioSyncForegroundService::class.java).apply {
             action = AudioSyncForegroundService.ACTION_STOP
         }
