@@ -4,14 +4,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
@@ -20,11 +13,10 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="DriveSync"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:supportsRtl="true"
-        android:theme="@style/Theme.DriveSync"
         android:networkSecurityConfig="@xml/network_security_config"
+        android:theme="@style/Theme.DriveSync"
         tools:targetApi="34">
 
         <activity
@@ -36,16 +28,8 @@
             </intent-filter>
         </activity>
 
-        <!-- Foreground Service for Samsung Background Execution -->
-        <service
-            android:name=".service.AudioSyncForegroundService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
-        <!-- Auto-start service on phone restart -->
         <receiver
-            android:name=".receiver.BootReceiver"
+            android:name=".BootReceiver"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
@@ -54,9 +38,8 @@
             </intent-filter>
         </receiver>
 
-        <!-- Silent background timer receiver -->
         <receiver
-            android:name=".receiver.SilentAlarmReceiver"
+            android:name=".SilentAlarmReceiver"
             android:enabled="true"
             android:exported="false" />
 

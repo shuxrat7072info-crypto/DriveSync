@@ -1,778 +1,662 @@
 package com.drivesync.app
 
-import android.Manifest
-import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.app.DatePickerDialog
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.InputType
-import android.view.View
-import android.view.inputmethod.EditorInfo
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
-import androidx.documentfile.provider.DocumentFile
-import com.drivesync.app.databinding.ActivityMainBinding
-import com.drivesync.app.network.TelegramUploader
-import com.drivesync.app.receiver.SilentAlarmReceiver
-import com.drivesync.app.service.AudioSyncForegroundService
-import com.drivesync.app.utils.CryptoHelper
-import com.drivesync.app.utils.FileScanner
-import com.drivesync.app.utils.PrefManager
-import com.drivesync.app.worker.SyncWorker
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
-import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var binding: ActivityMainBinding
-    private lateinit var prefManager: PrefManager
-    private lateinit var fileScanner: FileScanner
-    @Volatile
-    private var isManualSyncRunning = false
-
-    // App Lock holati
-    private var isSessionUnlocked = false
+    private lateinit var store: Store
+    private var unlocked = false
+    private var stopTime = 0L
     private var suppressNextLock = false
-    private var backgroundedAtMs = 0L
-    private var failedAttempts = 0
-    private var lockoutUntilMs = 0L
+    private var statusView: TextView? = null
+    private var folderInputRef: EditText? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
 
-    // Telegram OTP tiklash holati (faqat xotirada, 5 daqiqa amal qiladi)
-    private var pendingOtpCode: String? = null
-    private var pendingOtpExpiresAtMs = 0L
-    private var pendingOtpAttempts = 0
+    @Volatile
+    private var manualSyncActive = false
 
-    private val selectFolderLauncher = registerForActivityResult(
+    private val pickFolderLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
-    ) { uri: Uri? ->
+    ) { uri ->
         if (uri != null) {
-            val takeFlags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            contentResolver.takePersistableUriPermission(uri, takeFlags)
-
-            prefManager.folderUri = uri.toString()
-            val displayPath = formatFolderDisplay(uri)
-            binding.tvSelectedFolder.text = "Tanlangan papka: $displayPath"
-            log("Papka muvaffaqiyatli tanlandi: $displayPath")
-        }
-    }
-
-    private val requestNotificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            log("Bildirishnomalarga ruxsat berildi.")
-        } else {
-            log("Diqqat: Bildirishnoma ruxsati berilmadi.")
+            try {
+                val docId = DocumentsContract.getTreeDocumentId(uri)
+                if (docId.startsWith("primary:")) {
+                    val rel = docId.removePrefix("primary:").trim('/')
+                    if (rel.isNotEmpty()) {
+                        store.folder = rel
+                        folderInputRef?.setText(rel)
+                        toast("Papka tanlandi: $rel")
+                    }
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-
-        prefManager = PrefManager(this)
-        fileScanner = FileScanner(this)
-
-        initViews()
-        initLockViews()
-        requestPermissionsIfNeeded()
-        updateServiceStatusUI()
-        updateLockSettingsUI()
-
+        // Skrinshot va "oxirgi ilovalar" oynasida maxfiy ma'lumot ko'rinmasligi uchun
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        store = Store(this)
         if (savedInstanceState != null) {
-            isSessionUnlocked = savedInstanceState.getBoolean("session_unlocked", false)
+            unlocked = savedInstanceState.getBoolean("unlocked", false)
         }
-
-        if (prefManager.isAppLockEnabled() && !isSessionUnlocked) {
-            showLockScreen(triggerBiometric = true)
-        } else {
-            isSessionUnlocked = true
-            hideLockScreen()
-        }
+        showEntry()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean("session_unlocked", isSessionUnlocked)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        if (prefManager.isAppLockEnabled()) {
-            val elapsed = if (backgroundedAtMs > 0L) System.currentTimeMillis() - backgroundedAtMs else Long.MAX_VALUE
-            if (!isSessionUnlocked || (!suppressNextLock && backgroundedAtMs > 0L && elapsed > 10_000L)) {
-                isSessionUnlocked = false
-                showLockScreen(triggerBiometric = true)
-            }
-        }
-        suppressNextLock = false
-        backgroundedAtMs = 0L
+        outState.putBoolean("unlocked", unlocked)
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && !suppressNextLock && prefManager.isAppLockEnabled()) {
-            backgroundedAtMs = System.currentTimeMillis()
+        if (!isChangingConfigurations) {
+            stopTime = SystemClock.elapsedRealtime()
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!suppressNextLock && store.hasPassword() && unlocked && stopTime > 0 &&
+            SystemClock.elapsedRealtime() - stopTime > 30_000L
+        ) {
+            unlocked = false
+            showEntry()
+        }
+        suppressNextLock = false
     }
 
     override fun onResume() {
         super.onResume()
-        updateServiceStatusUI()
-        updateLockSettingsUI()
+        if (unlocked) refreshStatus()
     }
 
-    private fun formatFolderDisplay(uri: Uri): String {
-        return try {
-            val docId = DocumentsContract.getTreeDocumentId(uri)
-            if (docId.startsWith("primary:")) {
-                docId.removePrefix("primary:").ifBlank { "Ichki xotira" }
+    // ================= UI yordamchilari =================
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun screen(build: LinearLayout.() -> Unit) {
+        statusView = null
+        folderInputRef = null
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(28))
+        }
+        root.build()
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun LinearLayout.heading(t: String) {
+        addView(TextView(context).apply {
+            text = t
+            textSize = 21f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(10))
+        })
+    }
+
+    private fun LinearLayout.section(t: String) {
+        addView(TextView(context).apply {
+            text = t
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(14), 0, dp(4))
+        })
+    }
+
+    private fun LinearLayout.label(t: String): TextView {
+        val tv = TextView(context).apply {
+            text = t
+            textSize = 14f
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        addView(tv)
+        return tv
+    }
+
+    private fun LinearLayout.input(hint: String, secret: Boolean = false, value: String = ""): EditText {
+        val e = EditText(context).apply {
+            this.hint = hint
+            inputType = if (secret) {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             } else {
-                docId
+                InputType.TYPE_CLASS_TEXT
             }
-        } catch (_: Exception) {
-            DocumentFile.fromTreeUri(this, uri)?.name ?: uri.path ?: "Tanlangan"
+            setText(value)
+            setSingleLine()
         }
+        addView(e)
+        return e
     }
 
-    private fun initViews() {
-        binding.etBotToken.setText(prefManager.botToken)
-        binding.etChatId.setText(prefManager.chatId)
-        binding.etRecoveryChatId.setText(prefManager.recoveryChatId)
-        binding.cbEnableTopics.isChecked = prefManager.enableTopics
-        binding.cbSilentMode.isChecked = prefManager.silentMode
-        binding.cbBiometric.isChecked = prefManager.biometricEnabled
-        binding.etDriveUrl.setText(prefManager.driveUrl)
-        binding.tvSelectedDate.text = "Tanlangan sana: ${prefManager.filterStartDateStr}"
-
-        if (prefManager.folderUri.isNotEmpty()) {
-            val uri = Uri.parse(prefManager.folderUri)
-            binding.tvSelectedFolder.text = "Tanlangan: ${formatFolderDisplay(uri)}"
-        }
-
-        when (prefManager.intervalMinutes) {
-            10 -> binding.rb10Min.isChecked = true
-            15 -> binding.rb15Min.isChecked = true
-            30 -> binding.rb30Min.isChecked = true
-            else -> binding.rb15Min.isChecked = true
-        }
-
-        binding.tvLastSync.text = "Oxirgi skanerlash: ${prefManager.lastSyncTime}"
-
-        binding.btnSelectFolder.setOnClickListener {
-            suppressNextLock = true
-            selectFolderLauncher.launch(null)
-        }
-
-        binding.btnSelectDate.setOnClickListener {
-            showDatePicker()
-        }
-
-        binding.btnClearDate.setOnClickListener {
-            prefManager.filterStartDateMillis = 0L
-            prefManager.filterStartDateStr = "Barcha sanalar (cheklovsiz)"
-            binding.tvSelectedDate.text = "Tanlangan sana: Barcha sanalar (cheklovsiz)"
-            log("Sana filtri olib tashlandi: barcha sanadagi ovozlar yuboriladi.")
-            Toast.makeText(this, "Barcha sanalar tanlandi!", Toast.LENGTH_SHORT).show()
-        }
-
-        binding.btnSave.setOnClickListener {
-            saveSettings()
-            if (prefManager.isServiceRunning && prefManager.isConfigured()) {
-                applyRunningServiceMode()
-                updateServiceStatusUI()
+    private fun LinearLayout.button(t: String, bgColor: Int? = null, onClick: () -> Unit): Button {
+        val b = Button(context).apply {
+            text = t
+            if (bgColor != null) {
+                setBackgroundColor(bgColor)
+                setTextColor(Color.WHITE)
             }
-            Toast.makeText(this, "Sozlamalar saqlandi!", Toast.LENGTH_SHORT).show()
-            log("Sozlamalar yangilandi va saqlandi.")
+            setOnClickListener { onClick() }
         }
-
-        binding.btnSyncNow.setOnClickListener {
-            if (isManualSyncRunning) {
-                FileScanner.cancelCurrentScan()
-                binding.btnSyncNow.isEnabled = false
-                binding.btnSyncNow.text = "To'xtatilmoqda..."
-                log("Yuklashni to'xtatish so'rovi yuborildi...")
-            } else {
-                saveSettings()
-                ensureFullStorageAccessThen { runManualSync() }
-            }
-        }
-
-        binding.btnToggleService.setOnClickListener {
-            saveSettings()
-            if (prefManager.isServiceRunning) {
-                stopSyncService()
-            } else {
-                ensureFullStorageAccessThen { startSyncService() }
-            }
-        }
-
-        binding.cbBiometric.setOnCheckedChangeListener { _, isChecked ->
-            prefManager.biometricEnabled = isChecked
-        }
-
-        binding.btnSetPassword.setOnClickListener {
-            saveSettings()
-            if (prefManager.botToken.isBlank() || prefManager.recoveryChatId.isBlank()) {
-                Toast.makeText(
-                    this,
-                    "Avval Bot Token va Shaxsiy Telegram ID ni kiriting (parol esdan chiqsa tiklash uchun)!",
-                    Toast.LENGTH_LONG
-                ).show()
-                return@setOnClickListener
-            }
-            showSetPasswordDialog(requireCurrent = prefManager.isAppLockEnabled())
-        }
-
-        binding.btnRemovePassword.setOnClickListener {
-            showRemovePasswordDialog()
-        }
+        addView(b)
+        return b
     }
 
-    // ==================== APP LOCK VA TIKLASH ====================
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
-    private fun initLockViews() {
-        binding.btnUnlock.setOnClickListener { attemptPasswordUnlock() }
-        binding.etUnlockPassword.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                attemptPasswordUnlock()
-                true
-            } else {
-                false
-            }
-        }
-        binding.btnUnlockBiometric.setOnClickListener { launchBiometricPrompt() }
-        binding.btnForgotPassword.setOnClickListener { showForgotPasswordDialog() }
-    }
+    // ================= Kirish va Parol ekranlari =================
 
-    private fun showLockScreen(triggerBiometric: Boolean) {
-        binding.mainScrollView.visibility = View.GONE
-        binding.lockOverlay.visibility = View.VISIBLE
-        binding.etUnlockPassword.setText("")
-        binding.tvLockError.visibility = View.GONE
-
-        val canUseBio = prefManager.biometricEnabled && isBiometricAvailable()
-        binding.btnUnlockBiometric.visibility = if (canUseBio) View.VISIBLE else View.GONE
-
-        if (triggerBiometric && canUseBio) {
-            launchBiometricPrompt()
-        }
-    }
-
-    private fun hideLockScreen() {
-        binding.lockOverlay.visibility = View.GONE
-        binding.mainScrollView.visibility = View.VISIBLE
-        binding.tvLockError.visibility = View.GONE
-        binding.etUnlockPassword.setText("")
-    }
-
-    private fun attemptPasswordUnlock() {
-        val now = System.currentTimeMillis()
-        if (now < lockoutUntilMs) {
-            val secLeft = ((lockoutUntilMs - now) / 1000L).coerceAtLeast(1L)
-            showLockError("Ko'p noto'g'ri urinish! $secLeft soniya kuting.")
-            return
-        }
-
-        val input = binding.etUnlockPassword.text.toString()
-        if (input.isEmpty()) {
-            showLockError("Parolni kiriting!")
-            return
-        }
-
-        if (CryptoHelper.verifySecret(input, prefManager.appLockHash)) {
-            failedAttempts = 0
-            lockoutUntilMs = 0L
-            isSessionUnlocked = true
-            hideLockScreen()
+    private fun showEntry() {
+        if (!store.hasPassword()) {
+            unlocked = true
+            showMain()
+        } else if (unlocked) {
+            showMain()
         } else {
-            failedAttempts++
-            if (failedAttempts >= 5) {
-                lockoutUntilMs = now + 30_000L
-                failedAttempts = 0
-                showLockError("5 marta noto'g'ri parol! 30 soniya kuting.")
-            } else {
-                showLockError("Parol noto'g'ri! (${5 - failedAttempts} ta urinish qoldi)")
-            }
+            showLogin()
         }
     }
 
-    private fun showLockError(msg: String) {
-        binding.tvLockError.text = msg
-        binding.tvLockError.visibility = View.VISIBLE
+    private fun showSetPasswordScreen(requireCurrent: Boolean) {
+        screen {
+            heading(if (requireCurrent) "Parolni o'zgartirish" else "Yangi parol o'rnating")
+            label("Ilovaga kirish uchun parol (kamida 4 ta belgi).")
+            val cur = if (requireCurrent) input("Hozirgi parol", secret = true) else null
+            val p1 = input("Yangi parol", secret = true)
+            val p2 = input("Yangi parolni takrorlang", secret = true)
+            button("Saqlash") {
+                if (cur != null && !store.checkPassword(cur.text.toString())) {
+                    toast("Hozirgi parol noto'g'ri")
+                    return@button
+                }
+                val a = p1.text.toString()
+                val b = p2.text.toString()
+                when {
+                    a.length < 4 -> toast("Parol kamida 4 ta belgidan iborat bo'lsin")
+                    a != b -> toast("Parollar bir xil emas")
+                    else -> {
+                        store.setPassword(a)
+                        unlocked = true
+                        toast("Parol saqlandi")
+                        showMain()
+                    }
+                }
+            }
+            button("Orqaga") { showMain() }
+        }
     }
 
-    private fun isBiometricAvailable(): Boolean {
-        val manager = BiometricManager.from(this)
-        val res = manager.canAuthenticate(
+    private fun showRemovePasswordScreen() {
+        screen {
+            heading("Parolni o'chirish")
+            label("Parol himoyasini o'chirish uchun hozirgi parolni kiriting:")
+            val cur = input("Hozirgi parol", secret = true)
+            button("O'chirish", Color.parseColor("#D32F2F")) {
+                if (store.checkPassword(cur.text.toString())) {
+                    store.clearPassword()
+                    unlocked = true
+                    toast("Parol himoyasi o'chirildi")
+                    showMain()
+                } else {
+                    toast("Parol noto'g'ri")
+                }
+            }
+            button("Orqaga") { showMain() }
+        }
+    }
+
+    private fun showLogin() {
+        screen {
+            heading("DriveSync")
+            label("Kirish uchun ilova parolini kiriting")
+            val pw = input("Parol", secret = true)
+            val msg = label("")
+            button("Kirish") {
+                val left = store.lockUntil - System.currentTimeMillis()
+                if (left > 0) {
+                    msg.text = "Bloklangan. ${left / 60_000 + 1} daqiqadan keyin urinib ko'ring."
+                    return@button
+                }
+                if (store.checkPassword(pw.text.toString())) {
+                    store.failCount = 0
+                    unlocked = true
+                    showMain()
+                } else {
+                    var f = store.failCount + 1
+                    if (f >= 5) {
+                        store.lockUntil = System.currentTimeMillis() + 5 * 60_000
+                        f = 0
+                        msg.text = "5 marta xato kiritildi. 5 daqiqaga bloklandi."
+                    } else {
+                        msg.text = "Parol noto'g'ri. Qolgan urinish: ${5 - f}"
+                    }
+                    store.failCount = f
+                }
+            }
+            if (store.biometric && biometricAvailable()) {
+                button("Barmoq izi bilan kirish") { promptBiometric() }
+            }
+            button("Parolni unutdim") { showRecovery() }
+            if (store.biometric && biometricAvailable()) promptBiometric()
+        }
+    }
+
+    private fun biometricAvailable(): Boolean {
+        val bm = BiometricManager.from(this)
+        val res = bm.canAuthenticate(
             BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
         )
         return res == BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    private fun launchBiometricPrompt() {
-        if (!isBiometricAvailable()) return
+    private fun promptBiometric() {
         suppressNextLock = true
-        val executor = ContextCompat.getMainExecutor(this)
-        val prompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                super.onAuthenticationSucceeded(result)
-                suppressNextLock = false
-                failedAttempts = 0
-                isSessionUnlocked = true
-                hideLockScreen()
-            }
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    suppressNextLock = false
+                    store.failCount = 0
+                    unlocked = true
+                    showMain()
+                }
 
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                super.onAuthenticationError(errorCode, errString)
-                suppressNextLock = false
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    suppressNextLock = false
+                }
             }
-
-            override fun onAuthenticationFailed() {
-                super.onAuthenticationFailed()
-            }
-        })
-
+        )
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("DriveSync")
-            .setSubtitle("Ilovani ochish uchun barmoq izini bosing")
-            .setNegativeButtonText("Parol bilan ochish")
+            .setSubtitle("Barmoq izi bilan oching")
+            .setNegativeButtonText("Parol bilan")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+            )
             .build()
-
         prompt.authenticate(info)
     }
 
-    private fun updateLockSettingsUI() {
-        if (prefManager.isAppLockEnabled()) {
-            binding.tvLockStatus.text = "Holat: Parol himoyasi YOQILGAN ✅"
-            binding.tvLockStatus.setTextColor(ContextCompat.getColor(this, R.color.accent))
-            binding.btnSetPassword.text = "Parolni o'zgartirish"
-            binding.btnRemovePassword.visibility = View.VISIBLE
-            binding.cbBiometric.visibility = if (isBiometricAvailable()) View.VISIBLE else View.GONE
-        } else {
-            binding.tvLockStatus.text = "Holat: Parol o'rnatilmagan"
-            binding.tvLockStatus.setTextColor(ContextCompat.getColor(this, R.color.text_sub))
-            binding.btnSetPassword.text = "Parol o'rnatish"
-            binding.btnRemovePassword.visibility = View.GONE
-            binding.cbBiometric.visibility = View.GONE
-        }
-    }
-
-    private fun showSetPasswordDialog(requireCurrent: Boolean) {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(50, 24, 50, 12)
-        }
-
-        val etCurrent = if (requireCurrent) {
-            EditText(this).apply {
-                hint = "Hozirgi parol"
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                layout.addView(this)
-            }
-        } else null
-
-        val etNew = EditText(this).apply {
-            hint = "Yangi parol (kamida 4 belgi)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val etConfirm = EditText(this).apply {
-            hint = "Yangi parolni takrorlang"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-
-        layout.addView(etNew)
-        layout.addView(etConfirm)
-
-        AlertDialog.Builder(this)
-            .setTitle(if (requireCurrent) "Parolni o'zgartirish" else "Yangi parol o'rnatish")
-            .setView(layout)
-            .setPositiveButton("Saqlash") { _, _ ->
-                if (etCurrent != null && !CryptoHelper.verifySecret(etCurrent.text.toString(), prefManager.appLockHash)) {
-                    Toast.makeText(this, "Hozirgi parol noto'g'ri!", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
+    private fun showRecovery() {
+        screen {
+            heading("Parolni tiklash")
+            label(
+                "Shaxsiy Telegram ID ingizga 6 xonali bir martalik tiklash kodi yuboriladi. " +
+                    "Buning uchun botga avval /start bosgan bo'lishingiz kerak."
+            )
+            val msg = label("")
+            button("Shaxsiy Telegramga kod yuborish") {
+                val token = store.secret("token")
+                val uid = store.secret("user_id")
+                if (token.isNullOrBlank() || uid.isNullOrBlank()) {
+                    msg.text = "Bot Token yoki Shaxsiy Telegram ID kiritilmagan."
+                    return@button
                 }
-                val newPass = etNew.text.toString()
-                val confirmPass = etConfirm.text.toString()
-                if (newPass.length < 4) {
-                    Toast.makeText(this, "Parol kamida 4 ta belgidan iborat bo'lsin!", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
-                }
-                if (newPass != confirmPass) {
-                    Toast.makeText(this, "Parollar mos kelmadi!", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
-                }
-
-                prefManager.appLockHash = CryptoHelper.hashSecret(newPass)
-                isSessionUnlocked = true
-                updateLockSettingsUI()
-                hideLockScreen()
-                log("Ilova uchun yangi parol himoyasi o'rnatildi.")
-                Toast.makeText(this, "Parol muvaffaqiyatli saqlandi!", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Bekor qilish", null)
-            .show()
-    }
-
-    private fun showRemovePasswordDialog() {
-        val input = EditText(this).apply {
-            hint = "Hozirgi parolni kiriting"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val container = LinearLayout(this).apply {
-            setPadding(50, 24, 50, 12)
-            addView(input)
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Parolni o'chirish")
-            .setView(container)
-            .setPositiveButton("O'chirish") { _, _ ->
-                if (CryptoHelper.verifySecret(input.text.toString(), prefManager.appLockHash)) {
-                    prefManager.appLockHash = ""
-                    updateLockSettingsUI()
-                    Toast.makeText(this, "Ilova paroli o'chirildi!", Toast.LENGTH_SHORT).show()
-                    log("Ilova parol himoyasi o'chirildi.")
-                } else {
-                    Toast.makeText(this, "Parol noto'g'ri!", Toast.LENGTH_LONG).show()
-                }
-            }
-            .setNegativeButton("Bekor qilish", null)
-            .show()
-    }
-
-    private fun showForgotPasswordDialog() {
-        if (prefManager.botToken.isBlank() || prefManager.recoveryChatId.isBlank()) {
-            Toast.makeText(
-                this,
-                "Tiklash uchun Bot Token va Shaxsiy Telegram ID kiritilmagan!",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Parolni tiklash")
-            .setMessage("Shaxsiy Telegram ID ingizga (${prefManager.recoveryChatId}) 6 xonali bir martalik tiklash kodi yuborilsinmi?")
-            .setPositiveButton("Kod yuborish") { _, _ ->
-                sendTelegramRecoveryOtp()
-            }
-            .setNegativeButton("Bekor qilish", null)
-            .show()
-    }
-
-    private fun sendTelegramRecoveryOtp() {
-        val otp = CryptoHelper.generateNumericOtp(6)
-        pendingOtpCode = otp
-        pendingOtpExpiresAtMs = System.currentTimeMillis() + 5 * 60 * 1000L
-        pendingOtpAttempts = 0
-
-        Toast.makeText(this, "Shaxsiy Telegramingizga kod yuborilmoqda...", Toast.LENGTH_SHORT).show()
-
-        Executors.newSingleThreadExecutor().execute {
-            val uploader = TelegramUploader()
-            val msg = "🔐 DriveSync parolni tiklash kodi: $otp\n⏱ Kod 5 daqiqa amal qiladi."
-            val res = uploader.sendMessage(prefManager.botToken, prefManager.recoveryChatId, msg)
-
-            runOnUiThread {
-                if (res.isSuccess) {
-                    Toast.makeText(this, "Kod shaxsiy Telegramingizga yuborildi!", Toast.LENGTH_SHORT).show()
-                    showOtpVerifyDialog()
-                } else {
-                    pendingOtpCode = null
-                    Toast.makeText(
-                        this,
-                        "Telegramga yuborib bo'lmadi (botga /start bosilganini tekshiring): ${res.exceptionOrNull()?.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
-    }
-
-    private fun showOtpVerifyDialog() {
-        val input = EditText(this).apply {
-            hint = "6 xonali Telegram kodini kiriting"
-            inputType = InputType.TYPE_CLASS_NUMBER
-        }
-        val container = LinearLayout(this).apply {
-            setPadding(50, 24, 50, 12)
-            addView(input)
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Telegram kodini tasdiqlash")
-            .setMessage("Shaxsiy Telegramingizga bot orqali yuborilgan 6 xonali kodni kiriting:")
-            .setView(container)
-            .setPositiveButton("Tasdiqlash") { _, _ ->
-                val activeOtp = pendingOtpCode
-                if (activeOtp == null || System.currentTimeMillis() > pendingOtpExpiresAtMs) {
-                    pendingOtpCode = null
-                    Toast.makeText(this, "Kod muddati tugagan. Qaytadan yuboring!", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
-                }
-                val entered = input.text.toString().trim()
-                if (entered == activeOtp) {
-                    pendingOtpCode = null
-                    Toast.makeText(this, "Tasdiqlandi! Yangi parol o'rnating.", Toast.LENGTH_SHORT).show()
-                    showSetPasswordDialog(requireCurrent = false)
-                } else {
-                    pendingOtpAttempts++
-                    if (pendingOtpAttempts >= 5) {
-                        pendingOtpCode = null
-                        Toast.makeText(this, "Urinishlar tugadi. Yangi kod so'rang.", Toast.LENGTH_LONG).show()
-                    } else {
-                        Toast.makeText(this, "Kod noto'g'ri!", Toast.LENGTH_SHORT).show()
-                        showOtpVerifyDialog()
+                val code = (100000 + SecureRandom().nextInt(900000)).toString()
+                store.setSecret("rec_code", code)
+                store.setSecret("rec_exp", (System.currentTimeMillis() + 10 * 60_000).toString())
+                store.setSecret("rec_tries", "0")
+                msg.text = "Yuborilmoqda..."
+                Thread {
+                    val r = try {
+                        Telegram.sendMessage(token, uid, "🔐 DriveSync tiklash kodi: $code\n⏱ 10 daqiqa amal qiladi.")
+                        "Kod shaxsiy Telegramingizga yuborildi."
+                    } catch (e: Exception) {
+                        "Yuborib bo'lmadi: ${e.message}"
                     }
-                }
+                    runOnUiThread { msg.text = r }
+                }.start()
             }
-            .setNegativeButton("Bekor qilish", null)
-            .show()
-    }
-
-    // ==================== SOZLAMALAR VA SINXRONIZATSIYA ====================
-
-    private fun ensureFullStorageAccessThen(onProceed: () -> Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            AlertDialog.Builder(this)
-                .setTitle("Barcha fayllarga ruxsat")
-                .setMessage("Samsung papkasidagi barcha audio fayllarni (10 000+ fayl bo'lsa ham) to'g'ri va to'liq o'qish uchun 'Barcha fayllarga ruxsat'ni yoqish tavsiya etiladi.")
-                .setPositiveButton("Ruxsat berish") { _, _ ->
-                    suppressNextLock = true
-                    try {
-                        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                            data = Uri.parse("package:$packageName")
-                        }
-                        startActivity(intent)
-                    } catch (_: Exception) {
-                        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                    }
+            val codeInput = input("6 xonali kod")
+            val np1 = input("Yangi parol (kamida 4 belgi)", secret = true)
+            val np2 = input("Yangi parolni takrorlang", secret = true)
+            button("Tiklash") {
+                val saved = store.secret("rec_code")
+                val exp = store.secret("rec_exp")?.toLongOrNull() ?: 0L
+                val tries = store.secret("rec_tries")?.toIntOrNull() ?: 0
+                if (saved == null || System.currentTimeMillis() > exp || tries >= 5) {
+                    msg.text = "Kod yo'q, muddati o'tgan yoki urinishlar tugagan. Yangi kod oling."
+                    return@button
                 }
-                .setNegativeButton("Davom etish") { _, _ ->
-                    onProceed()
+                if (codeInput.text.toString().trim() != saved) {
+                    store.setSecret("rec_tries", (tries + 1).toString())
+                    msg.text = "Kod noto'g'ri."
+                    return@button
                 }
-                .show()
-        } else {
-            onProceed()
+                val a = np1.text.toString()
+                if (a.length < 4) {
+                    msg.text = "Parol kamida 4 ta belgidan iborat bo'lsin."
+                    return@button
+                }
+                if (a != np2.text.toString()) {
+                    msg.text = "Parollar bir xil emas."
+                    return@button
+                }
+                store.setPassword(a)
+                store.removeSecret("rec_code")
+                store.removeSecret("rec_exp")
+                store.removeSecret("rec_tries")
+                store.failCount = 0
+                store.lockUntil = 0L
+                unlocked = true
+                toast("Yangi parol o'rnatildi!")
+                showMain()
+            }
+            button("Orqaga") { showLogin() }
         }
     }
 
-    private fun showDatePicker() {
-        val calendar = Calendar.getInstance()
-        if (prefManager.filterStartDateMillis > 0L) {
-            calendar.timeInMillis = prefManager.filterStartDateMillis
+    // ================= Asosiy ekran =================
+
+    private fun startOfToday(): Long = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    private fun dateLabel(): String =
+        "Boshlanish sanasi: " + SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date(store.startMillis))
+
+    private fun openAllFilesSettings() {
+        suppressNextLock = true
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
         }
+    }
 
-        val year = calendar.get(Calendar.YEAR)
-        val month = calendar.get(Calendar.MONTH)
-        val day = calendar.get(Calendar.DAY_OF_MONTH)
+    private fun refreshStatus() {
+        val v = statusView ?: return
+        val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US)
+        v.text = buildString {
+            appendLine("Fayllarga ruxsat: " + if (Environment.isExternalStorageManager()) "BOR ✅" else "YO'Q ❌")
+            appendLine(
+                "Avtomatik yuborish: " +
+                    if (store.enabled) "Yoqilgan (har ${store.intervalMinutes} daqiqa)" else "O'chiq"
+            )
+            appendLine(
+                "Oxirgi skaner: " +
+                    if (store.lastScan > 0) fmt.format(Date(store.lastScan)) else "hali bo'lmagan"
+            )
+            appendLine("Jami yuborilgan: ${store.sentTotal} ta")
+            if (store.lastInfo.isNotEmpty()) appendLine(store.lastInfo)
+            if (store.lastError.isNotEmpty()) append("Oxirgi xato: ${store.lastError}")
+        }
+    }
 
-        DatePickerDialog(this, { _, selectedYear, selectedMonth, selectedDay ->
-            val selectedCalendar = Calendar.getInstance().apply {
-                set(Calendar.YEAR, selectedYear)
-                set(Calendar.MONTH, selectedMonth)
-                set(Calendar.DAY_OF_MONTH, selectedDay)
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
+    private fun showMain() {
+        if (store.startMillis <= 0L) store.startMillis = startOfToday()
+
+        screen {
+            heading("DriveSync (Ovoz yuboruvchi)")
+            statusView = label("").apply {
+                setBackgroundColor(Color.parseColor("#EEF3F8"))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
             }
 
-            val dateStr = String.format(Locale.US, "%02d.%02d.%04d", selectedDay, selectedMonth + 1, selectedYear)
-            prefManager.filterStartDateMillis = selectedCalendar.timeInMillis
-            prefManager.filterStartDateStr = "$dateStr dan boshlab"
-
-            binding.tvSelectedDate.text = "Tanlangan sana: $dateStr dan boshlab"
-            log("Sinxronizatsiya filtri: $dateStr dan keyingi fayllar yuboriladi.")
-            Toast.makeText(this, "Tanlandi: $dateStr dan boshlab", Toast.LENGTH_SHORT).show()
-        }, year, month, day).show()
-    }
-
-    private fun saveSettings() {
-        prefManager.botToken = binding.etBotToken.text.toString().trim()
-        prefManager.chatId = binding.etChatId.text.toString().trim()
-        prefManager.recoveryChatId = binding.etRecoveryChatId.text.toString().trim()
-        prefManager.enableTopics = binding.cbEnableTopics.isChecked
-        prefManager.silentMode = binding.cbSilentMode.isChecked
-        prefManager.biometricEnabled = binding.cbBiometric.isChecked
-        prefManager.driveUrl = binding.etDriveUrl.text.toString().trim()
-
-        prefManager.intervalMinutes = when (binding.rgInterval.checkedRadioButtonId) {
-            R.id.rb10Min -> 10
-            R.id.rb15Min -> 15
-            R.id.rb30Min -> 30
-            else -> 15
-        }
-    }
-
-    private fun validateBeforeRun(): Boolean {
-        if (prefManager.folderUri.isBlank()) {
-            Toast.makeText(this, "Avval ovozli xabarlar papkasini tanlang!", Toast.LENGTH_LONG).show()
-            return false
-        }
-        val halfTelegram = (prefManager.botToken.isNotBlank() && prefManager.chatId.isBlank()) ||
-                (prefManager.botToken.isBlank() && prefManager.chatId.isNotBlank())
-        if (halfTelegram) {
-            Toast.makeText(this, "Telegram Bot Token va Chat ID ikkalasi ham kiritilishi kerak!", Toast.LENGTH_LONG).show()
-            return false
-        }
-        if (!prefManager.isConfigured()) {
-            Toast.makeText(this, "Telegram yoki Google Drive ma'lumotlarini kiriting!", Toast.LENGTH_LONG).show()
-            return false
-        }
-        return true
-    }
-
-    private fun runManualSync() {
-        if (!validateBeforeRun()) return
-
-        isManualSyncRunning = true
-        binding.btnSyncNow.text = "Yuklashni to'xtatish (Stop)"
-        binding.btnSyncNow.setBackgroundColor(ContextCompat.getColor(this, R.color.danger))
-        binding.btnSyncNow.setTextColor(ContextCompat.getColor(this, android.R.color.white))
-        log("Qo'lda sinov skaneri boshlandi...")
-
-        Executors.newSingleThreadExecutor().execute {
-            try {
-                val result = fileScanner.scanAndSync { message ->
-                    runOnUiThread { log(message) }
-                }
-
-                runOnUiThread {
-                    binding.tvLastSync.text = "Oxirgi skanerlash: ${prefManager.lastSyncTime}"
-                    log(result.message)
-                    Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
-                }
-            } catch (t: Throwable) {
-                runOnUiThread {
-                    log("❌ Xatolik yuz berdi: ${t.localizedMessage}")
-                }
-            } finally {
-                runOnUiThread {
-                    isManualSyncRunning = false
-                    binding.btnSyncNow.isEnabled = true
-                    binding.btnSyncNow.text = "Hozir sinab ko'rish (Test Sync)"
-                    binding.btnSyncNow.setBackgroundColor(ContextCompat.getColor(this, R.color.primary_dark))
-                    binding.btnSyncNow.setTextColor(ContextCompat.getColor(this, android.R.color.white))
-                }
-            }
-        }
-    }
-
-    private fun applyRunningServiceMode() {
-        if (prefManager.silentMode) {
-            stopService(Intent(this, AudioSyncForegroundService::class.java))
-            SyncWorker.schedule(this, prefManager.intervalMinutes)
-            SilentAlarmReceiver.scheduleNext(this, prefManager.intervalMinutes, runImmediately = true)
-        } else {
-            SilentAlarmReceiver.cancel(this)
-            val serviceIntent = Intent(this, AudioSyncForegroundService::class.java).apply {
-                action = AudioSyncForegroundService.ACTION_START
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent)
-            } else {
-                startService(serviceIntent)
-            }
-        }
-    }
-
-    private fun startSyncService() {
-        if (!validateBeforeRun()) return
-
-        checkBatteryOptimization()
-        prefManager.isServiceRunning = true
-        applyRunningServiceMode()
-        updateServiceStatusUI()
-
-        if (prefManager.silentMode) {
-            log("Jim rejim yoqildi: bildirishnomasiz orqa fonda har ${prefManager.intervalMinutes} daqiqada skanerlanadi.")
-        } else {
-            log("Avtomatik fon xizmati yoqildi (Oraliq: ${prefManager.intervalMinutes} daqiqa).")
-        }
-    }
-
-    private fun stopSyncService() {
-        FileScanner.cancelCurrentScan()
-        prefManager.isServiceRunning = false
-        SilentAlarmReceiver.cancel(this)
-        SyncWorker.cancel(this)
-
-        stopService(Intent(this, AudioSyncForegroundService::class.java))
-
-        updateServiceStatusUI()
-        log("Avtomatik xizmat to'xtatildi.")
-    }
-
-    private fun updateServiceStatusUI() {
-        if (prefManager.isServiceRunning) {
-            val modeText = if (prefManager.silentMode) "Jim rejim (bildirishnomasiz)" else "Fon xizmati"
-            binding.tvServiceStatus.text = "$modeText faol: Har ${prefManager.intervalMinutes} daqiqada skanerlanmoqda"
-            binding.tvServiceStatus.setTextColor(ContextCompat.getColor(this, R.color.accent))
-            binding.btnToggleService.text = "Avtomatik xizmatni to'xtatish"
-            binding.btnToggleService.setBackgroundColor(ContextCompat.getColor(this, R.color.danger))
-        } else {
-            binding.tvServiceStatus.text = "Xizmat to'xtatilgan"
-            binding.tvServiceStatus.setTextColor(ContextCompat.getColor(this, R.color.danger))
-            binding.btnToggleService.text = "Avtomatik xizmatni ishga tushirish"
-            binding.btnToggleService.setBackgroundColor(ContextCompat.getColor(this, R.color.accent))
-        }
-        binding.tvLastSync.text = "Oxirgi skanerlash: ${prefManager.lastSyncTime}"
-    }
-
-    private fun requestPermissionsIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-
-    @SuppressLint("BatteryLife")
-    private fun checkBatteryOptimization() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!powerManager.isIgnoringBatteryOptimizations(packageName)) {
+            section("1. Papka va Sana")
+            val folder = input("Papka yo'li (masalan: Recordings/Call)", value = store.folder)
+            folderInputRef = folder
+            button("Papkani tanlash (ixtiyoriy)") {
                 suppressNextLock = true
-                try {
-                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(intent)
-                    log("Samsung batareya tejash cheklovidan chiqarish so'ralmoqda...")
-                } catch (e: Exception) {
-                    suppressNextLock = false
-                    log("Batareya optimizatsiyasini ochib bo'lmadi: ${e.message}")
+                pickFolderLauncher.launch(null)
+            }
+
+            val dateBtn = button(dateLabel()) {}
+            dateBtn.setOnClickListener {
+                val c = Calendar.getInstance().apply { timeInMillis = store.startMillis }
+                DatePickerDialog(
+                    this@MainActivity,
+                    { _, y, m, d ->
+                        val cc = Calendar.getInstance().apply {
+                            set(y, m, d, 0, 0, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        store.startMillis = cc.timeInMillis
+                        dateBtn.text = dateLabel()
+                    },
+                    c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)
+                ).show()
+            }
+
+            section("2. Telegram va Google Drive")
+            val token = input("Bot token", secret = true, value = store.secret("token") ?: "")
+            val chat = input("Guruh / Kanal chat ID (masalan -100...)", value = store.secret("chat_id") ?: "")
+            val user = input("Shaxsiy Telegram ID (parol tiklash uchun)", value = store.secret("user_id") ?: "")
+            val drive = input("Google Drive Web App URL (ixtiyoriy)", value = store.secret("drive_url") ?: "")
+
+            val topicsCb = CheckBox(this@MainActivity).apply {
+                text = "Guruhda har kun uchun sana bilan Topic ochish"
+                isChecked = store.useTopics
+            }
+            addView(topicsCb)
+
+            section("3. Skanerlash oralig'i")
+            val rg = RadioGroup(this@MainActivity).apply { orientation = RadioGroup.HORIZONTAL }
+            val rb10 = RadioButton(this@MainActivity).apply { text = "10 daq"; id = 10 }
+            val rb15 = RadioButton(this@MainActivity).apply { text = "15 daq"; id = 15 }
+            val rb30 = RadioButton(this@MainActivity).apply { text = "30 daq"; id = 30 }
+            rg.addView(rb10)
+            rg.addView(rb15)
+            rg.addView(rb30)
+            when (store.intervalMinutes) {
+                10 -> rb10.isChecked = true
+                30 -> rb30.isChecked = true
+                else -> rb15.isChecked = true
+            }
+            addView(rg)
+
+            fun save(): Boolean {
+                val t = token.text.toString().trim()
+                val c = chat.text.toString().trim()
+                val u = user.text.toString().trim()
+                val d = drive.text.toString().trim()
+
+                if ((t.isNotEmpty() && c.isEmpty()) || (t.isEmpty() && c.isNotEmpty())) {
+                    toast("Telegram Token va Guruh ID ikkalasi ham kiritilishi kerak")
+                    return false
+                }
+                if (t.isEmpty() && d.isEmpty()) {
+                    toast("Telegram yoki Google Drive ma'lumotlarini kiriting")
+                    return false
+                }
+                if (c.isNotEmpty() && c.toLongOrNull() == null) {
+                    toast("Guruh ID raqam bo'lishi kerak")
+                    return false
+                }
+                if (u.isNotEmpty() && u.toLongOrNull() == null) {
+                    toast("Shaxsiy Telegram ID raqam bo'lishi kerak")
+                    return false
+                }
+                if (d.isNotEmpty() && !d.startsWith("https://", ignoreCase = true)) {
+                    toast("Google Drive URL https:// bilan boshlanishi kerak")
+                    return false
+                }
+
+                if (t.isNotEmpty()) store.setSecret("token", t) else store.removeSecret("token")
+                if (c.isNotEmpty()) store.setSecret("chat_id", c) else store.removeSecret("chat_id")
+                if (u.isNotEmpty()) store.setSecret("user_id", u) else store.removeSecret("user_id")
+                if (d.isNotEmpty()) store.setSecret("drive_url", d) else store.removeSecret("drive_url")
+
+                store.folder = folder.text.toString().trim().ifEmpty { "Recordings/Call" }
+                store.useTopics = topicsCb.isChecked
+                store.intervalMinutes = when (rg.checkedRadioButtonId) {
+                    10 -> 10
+                    30 -> 30
+                    else -> 15
+                }
+                return true
+            }
+
+            button("Saqlash") {
+                if (save()) {
+                    if (store.enabled) Jobs.enable(this@MainActivity, store.intervalMinutes)
+                    refreshStatus()
+                    toast("Saqlandi")
                 }
             }
-        }
-    }
 
-    private fun log(message: String) {
-        val currentLogs = binding.tvLogs.text.toString()
-        val newLog = "> $message\n$currentLogs"
-        binding.tvLogs.text = newLog.take(3500)
+            button("Test xabar yuborish") {
+                if (!save()) return@button
+                val t = store.secret("token") ?: return@button
+                val c = store.secret("chat_id") ?: return@button
+                Thread {
+                    val r = try {
+                        Telegram.sendMessage(t, c, "✅ DriveSync guruhga muvaffaqiyatli ulandi.")
+                        "Test xabar yuborildi"
+                    } catch (e: Exception) {
+                        "Xato: ${e.message}"
+                    }
+                    runOnUiThread { toast(r) }
+                }.start()
+            }
+
+            section("4. Ruxsatlar va Orqa fon (Bildirishnomasiz jim)")
+            button("1) Fayllarga ruxsat berish") { openAllFilesSettings() }
+            button("2) Batareya sozlamasi (Cheklanmagan qiling)") {
+                suppressNextLock = true
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+
+            val auto = SwitchCompat(this@MainActivity).apply {
+                text = "Avtomatik yuborish (orqa fonda jim)"
+                isChecked = store.enabled
+                setPadding(0, dp(8), 0, dp(8))
+            }
+            addView(auto)
+            auto.setOnCheckedChangeListener { _, on ->
+                if (on) {
+                    if (!save()) {
+                        auto.isChecked = false
+                        return@setOnCheckedChangeListener
+                    }
+                    if (!Environment.isExternalStorageManager()) {
+                        toast("Avval fayllarga ruxsat bering")
+                        auto.isChecked = false
+                        return@setOnCheckedChangeListener
+                    }
+                    store.enabled = true
+                    Jobs.enable(this@MainActivity, store.intervalMinutes)
+                } else {
+                    store.enabled = false
+                    Jobs.disable(this@MainActivity)
+                }
+                refreshStatus()
+            }
+
+            lateinit var scanBtn: Button
+            scanBtn = button("Hozir skanerlash va yuborish", Color.parseColor("#1565C0")) {
+                if (manualSyncActive) {
+                    FileSync.stop()
+                    scanBtn.isEnabled = false
+                    scanBtn.text = "To'xtatilmoqda..."
+                    return@button
+                }
+                if (!save()) return@button
+                if (!Environment.isExternalStorageManager()) {
+                    toast("Avval fayllarga ruxsat bering")
+                    return@button
+                }
+                manualSyncActive = true
+                scanBtn.text = "Yuklashni to'xtatish (Stop)"
+                scanBtn.setBackgroundColor(Color.parseColor("#D32F2F"))
+                toast("Skanerlash boshlandi...")
+
+                val ticker = object : Runnable {
+                    override fun run() {
+                        if (manualSyncActive) {
+                            refreshStatus()
+                            uiHandler.postDelayed(this, 2000L)
+                        }
+                    }
+                }
+                uiHandler.postDelayed(ticker, 1500L)
+
+                Thread {
+                    try {
+                        FileSync.run(applicationContext)
+                    } finally {
+                        runOnUiThread {
+                            manualSyncActive = false
+                            uiHandler.removeCallbacks(ticker)
+                            scanBtn.isEnabled = true
+                            scanBtn.text = "Hozir skanerlash va yuborish"
+                            scanBtn.setBackgroundColor(Color.parseColor("#1565C0"))
+                            refreshStatus()
+                            toast("Tekshiruv tugadi")
+                        }
+                    }
+                }.start()
+            }
+
+            button("Holatni yangilash") { refreshStatus() }
+
+            section("5. Xavfsizlik (Parol)")
+            if (biometricAvailable()) {
+                val bio = SwitchCompat(this@MainActivity).apply {
+                    text = "Barmoq izi bilan kirish"
+                    isChecked = store.biometric
+                    setPadding(0, dp(6), 0, dp(6))
+                }
+                addView(bio)
+                bio.setOnCheckedChangeListener { _, on -> store.biometric = on }
+            }
+
+            if (store.hasPassword()) {
+                button("Parolni o'zgartirish") { showSetPasswordScreen(requireCurrent = true) }
+                button("Parolni o'chirish") { showRemovePasswordScreen() }
+                button("Hozir qulflash") {
+                    unlocked = false
+                    showEntry()
+                }
+            } else {
+                button("Parol o'rnatish") { showSetPasswordScreen(requireCurrent = false) }
+            }
+
+            refreshStatus()
+        }
     }
 }
