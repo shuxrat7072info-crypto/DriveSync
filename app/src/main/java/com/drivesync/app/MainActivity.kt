@@ -1,7 +1,9 @@
 package com.drivesync.app
 
+import android.Manifest
 import android.app.DatePickerDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -63,6 +65,17 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
             }
         }
+    }
+
+    private val callLogPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            toast("Qo'ng'iroqlar jurnaliga ruxsat berildi!")
+        } else {
+            toast("Qo'ng'iroqlar jurnaliga ruxsat berilmadi!")
+        }
+        if (unlocked) refreshStatus()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -159,6 +172,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 InputType.TYPE_CLASS_TEXT
             }
+            typeface = Typeface.DEFAULT
             setText(value)
             setSingleLine()
         }
@@ -370,6 +384,10 @@ class MainActivity : AppCompatActivity() {
 
     // ================= Asosiy ekran =================
 
+    private fun hasCallLogPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) ==
+            PackageManager.PERMISSION_GRANTED
+
     private fun startOfToday(): Long = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
@@ -394,19 +412,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun normalizeTopicIdInput(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        if (t.toLongOrNull() != null) return t
+        // Agar foydalanuvchi t.me/c/.../123 havolasini qo'ysa, oxirgi raqamni ajratib olamiz
+        val match = Regex("""/(\d+)(?:\?.*)?$""").find(t)
+        return match?.groupValues?.get(1) ?: t
+    }
+
     private fun refreshStatus() {
         val v = statusView ?: return
         val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US)
         v.text = buildString {
             appendLine("Fayllarga ruxsat: " + if (Environment.isExternalStorageManager()) "BOR ✅" else "YO'Q ❌")
+            appendLine("Qo'ng'iroqlar jurnali ruxsati: " + if (hasCallLogPermission()) "BOR ✅" else "YO'Q ❌")
             appendLine("Avtomatik yuborish: " + if (store.enabled) "Yoqilgan (har 20 daqiqada)" else "O'chiq")
             appendLine(
                 "Oxirgi skaner: " +
                     if (store.lastScan > 0) fmt.format(Date(store.lastScan)) else "hali bo'lmagan"
             )
-            appendLine("Jami yuborilgan: ${store.sentTotal} ta")
+            appendLine("Yuborilgan audiolar: ${store.sentTotal} ta | Qo'ng'iroqlar: ${store.sentCallsTotal} ta")
             if (store.lastInfo.isNotEmpty()) appendLine(store.lastInfo)
-            if (store.lastError.isNotEmpty()) append("Oxirgi xato: ${store.lastError}")
+            if (store.lastCallInfo.isNotEmpty()) appendLine(store.lastCallInfo)
+            if (store.lastError.isNotEmpty()) appendLine("Audio xato: ${store.lastError}")
+            if (store.lastCallError.isNotEmpty()) append("Jurnal xato: ${store.lastCallError}")
         }
     }
 
@@ -414,7 +444,7 @@ class MainActivity : AppCompatActivity() {
         if (store.startMillis <= 0L) store.startMillis = startOfToday()
 
         screen {
-            heading("DriveSync (Ovoz yuboruvchi)")
+            heading("DriveSync (Ovoz va Jurnal)")
             statusView = label("").apply {
                 setBackgroundColor(Color.parseColor("#EEF3F8"))
                 setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -449,6 +479,11 @@ class MainActivity : AppCompatActivity() {
             val token = input("Bot token", secret = true, value = store.secret("token") ?: "")
             val chat = input("Guruh / Kanal chat ID", secret = true, value = store.secret("chat_id") ?: "")
             val user = input("Shaxsiy Telegram ID (tiklash uchun)", secret = true, value = store.secret("user_id") ?: "")
+            val callTopic = input(
+                "Qo'ng'iroqlar jurnali Topic ID (bo'sh = General)",
+                secret = true,
+                value = store.secret("call_topic_id") ?: ""
+            )
             val drive = input("Google Drive Web App URL (ixtiyoriy)", secret = true, value = store.secret("drive_url") ?: "")
 
             val showSecretsCb = CheckBox(this@MainActivity).apply {
@@ -462,7 +497,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 }
-                listOf(token, chat, user, drive).forEach { field ->
+                listOf(token, chat, user, callTopic, drive).forEach { field ->
                     field.inputType = mode
                     field.typeface = Typeface.DEFAULT
                     field.setSelection(field.text.length)
@@ -470,15 +505,22 @@ class MainActivity : AppCompatActivity() {
             }
 
             val topicsCb = CheckBox(this@MainActivity).apply {
-                text = "Guruhda har kun uchun sana bilan Topic ochish"
+                text = "Ovozlar uchun har kun sana bilan Topic ochish"
                 isChecked = store.useTopics
             }
             addView(topicsCb)
+
+            val callLogCb = CheckBox(this@MainActivity).apply {
+                text = "Qo'ng'iroqlar jurnalini matn ko'rinishida yuborish"
+                isChecked = store.callLogEnabled
+            }
+            addView(callLogCb)
 
             fun save(): Boolean {
                 val t = token.text.toString().trim()
                 val c = chat.text.toString().trim()
                 val u = user.text.toString().trim()
+                val ct = normalizeTopicIdInput(callTopic.text.toString())
                 val d = drive.text.toString().trim()
 
                 if ((t.isNotEmpty() && c.isEmpty()) || (t.isEmpty() && c.isNotEmpty())) {
@@ -497,6 +539,10 @@ class MainActivity : AppCompatActivity() {
                     toast("Shaxsiy Telegram ID raqam bo'lishi kerak")
                     return false
                 }
+                if (ct.isNotEmpty() && (ct.toLongOrNull() == null || ct.toLong() <= 0L)) {
+                    toast("Qo'ng'iroqlar Topic ID musbat raqam bo'lishi kerak (yoki bo'sh qoldiring)")
+                    return false
+                }
                 if (d.isNotEmpty() && !d.startsWith("https://", ignoreCase = true)) {
                     toast("Google Drive URL https:// bilan boshlanishi kerak")
                     return false
@@ -505,10 +551,12 @@ class MainActivity : AppCompatActivity() {
                 if (t.isNotEmpty()) store.setSecret("token", t) else store.removeSecret("token")
                 if (c.isNotEmpty()) store.setSecret("chat_id", c) else store.removeSecret("chat_id")
                 if (u.isNotEmpty()) store.setSecret("user_id", u) else store.removeSecret("user_id")
+                if (ct.isNotEmpty()) store.setSecret("call_topic_id", ct) else store.removeSecret("call_topic_id")
                 if (d.isNotEmpty()) store.setSecret("drive_url", d) else store.removeSecret("drive_url")
 
                 store.folder = folder.text.toString().trim().ifEmpty { "Recordings/Call" }
                 store.useTopics = topicsCb.isChecked
+                store.callLogEnabled = callLogCb.isChecked
                 return true
             }
 
@@ -524,10 +572,11 @@ class MainActivity : AppCompatActivity() {
                 if (!save()) return@button
                 val t = store.secret("token") ?: return@button
                 val c = store.secret("chat_id") ?: return@button
+                val ct = store.secret("call_topic_id")?.toLongOrNull()?.takeIf { it > 0L }
                 Thread {
                     val r = try {
-                        Telegram.sendMessage(t, c, "✅ DriveSync guruhga muvaffaqiyatli ulandi.")
-                        "Test xabar yuborildi"
+                        Telegram.sendMessage(t, c, "✅ DriveSync ulandi.", ct)
+                        if (ct != null) "Test xabar Topic #$ct ga yuborildi" else "Test xabar General ga yuborildi"
                     } catch (e: Exception) {
                         "Xato: ${(e.message ?: "Noma'lum").replace(t, "***")}"
                     }
@@ -540,6 +589,10 @@ class MainActivity : AppCompatActivity() {
             button("2) Batareya sozlamasi (Cheklanmagan qiling)") {
                 suppressNextLock = true
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+            button("3) Qo'ng'iroqlar jurnaliga ruxsat berish") {
+                suppressNextLock = true
+                callLogPermissionLauncher.launch(Manifest.permission.READ_CALL_LOG)
             }
 
             val auto = SwitchCompat(this@MainActivity).apply {
@@ -559,6 +612,9 @@ class MainActivity : AppCompatActivity() {
                         auto.isChecked = false
                         return@setOnCheckedChangeListener
                     }
+                    if (store.callLogEnabled && !hasCallLogPermission()) {
+                        toast("Eslatma: Qo'ng'iroqlar jurnali uchun 3-ruxsatni ham bering")
+                    }
                     store.enabled = true
                     Jobs.enable(this@MainActivity)
                 } else {
@@ -572,6 +628,7 @@ class MainActivity : AppCompatActivity() {
             scanBtn = button("Hozir skanerlash va yuborish", Color.parseColor("#1565C0")) {
                 if (manualSyncActive) {
                     FileSync.stop()
+                    CallLogSync.stop()
                     scanBtn.isEnabled = false
                     scanBtn.text = "To'xtatilmoqda..."
                     return@button
@@ -598,7 +655,18 @@ class MainActivity : AppCompatActivity() {
 
                 Thread {
                     try {
-                        FileSync.run(applicationContext)
+                        try {
+                            FileSync.run(applicationContext)
+                        } catch (e: Exception) {
+                            store.lastError = "Audio xato: ${e.message}"
+                        }
+                        if (!FileSync.isCancelled()) {
+                            try {
+                                CallLogSync.run(applicationContext)
+                            } catch (e: Exception) {
+                                store.lastCallError = "Jurnal xato: ${e.message}"
+                            }
+                        }
                     } finally {
                         runOnUiThread {
                             manualSyncActive = false

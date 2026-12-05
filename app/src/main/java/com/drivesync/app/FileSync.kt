@@ -21,6 +21,8 @@ object FileSync {
         cancelRequested = true
     }
 
+    fun isCancelled(): Boolean = cancelRequested
+
     private fun sleepInterruptible(ms: Long) {
         var slept = 0L
         while (slept < ms && !cancelRequested) {

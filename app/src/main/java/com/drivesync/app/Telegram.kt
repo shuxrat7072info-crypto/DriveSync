@@ -65,8 +65,12 @@ object Telegram {
         }
     }
 
-    fun sendMessage(token: String, chatId: String, text: String) {
-        postForm(token, "sendMessage", mapOf("chat_id" to chatId, "text" to text))
+    fun sendMessage(token: String, chatId: String, text: String, threadId: Long? = null) {
+        val params = mutableMapOf("chat_id" to chatId, "text" to text)
+        if (threadId != null && threadId > 0L) {
+            params["message_thread_id"] = threadId.toString()
+        }
+        postForm(token, "sendMessage", params)
     }
 
     /** Yangi forum topic ochadi va uning ID'sini qaytaradi. */

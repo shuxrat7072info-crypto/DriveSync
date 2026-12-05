@@ -43,6 +43,10 @@ class Store(ctx: Context) {
         get() = p.getBoolean("use_topics", true)
         set(v) { p.edit().putBoolean("use_topics", v).apply() }
 
+    var callLogEnabled: Boolean
+        get() = p.getBoolean("call_log_enabled", true)
+        set(v) { p.edit().putBoolean("call_log_enabled", v).apply() }
+
     var biometric: Boolean
         get() = p.getBoolean("biometric", true)
         set(v) { p.edit().putBoolean("biometric", v).apply() }
@@ -70,6 +74,18 @@ class Store(ctx: Context) {
     var sentTotal: Int
         get() = p.getInt("sent_total", 0)
         set(v) { p.edit().putInt("sent_total", v).apply() }
+
+    var sentCallsTotal: Int
+        get() = p.getInt("sent_calls_total", 0)
+        set(v) { p.edit().putInt("sent_calls_total", v).apply() }
+
+    var lastCallInfo: String
+        get() = p.getString("last_call_info", "") ?: ""
+        set(v) { p.edit().putString("last_call_info", v).apply() }
+
+    var lastCallError: String
+        get() = p.getString("last_call_error", "") ?: ""
+        set(v) { p.edit().putString("last_call_error", v).apply() }
 
     // ---- Parol (PBKDF2WithHmacSHA256) ----
     fun hasPassword(): Boolean = p.contains("pw_hash")
@@ -117,6 +133,15 @@ class Store(ctx: Context) {
     @Synchronized
     fun saveSentDrive(s: Set<String>) {
         p.edit().putStringSet("sent_drive", HashSet(s)).apply()
+    }
+
+    // ---- Yuborilgan qo'ng'iroqlar jurnali ----
+    @Synchronized
+    fun loadSentCalls(): MutableSet<String> = HashSet(p.getStringSet("sent_calls", emptySet()) ?: emptySet())
+
+    @Synchronized
+    fun saveSentCalls(s: Set<String>) {
+        p.edit().putStringSet("sent_calls", HashSet(s)).apply()
     }
 
     // ---- Topic ID'lar ----
