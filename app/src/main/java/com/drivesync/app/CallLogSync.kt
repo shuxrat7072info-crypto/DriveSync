@@ -164,13 +164,32 @@ object CallLogSync {
 
         if (pending.isEmpty()) return false
 
-        // Agar yig'ilib qolgan eski qo'ng'iroqlar ko'p bo'lsa (>10), 5 tadan birlashtirib yuboramiz
-        val batches = if (pending.size > 10) pending.chunked(5) else pending.map { listOf(it) }
+        // Agar yig'ilib qolgan eski qo'ng'iroqlar ko'p bo'lsa (>10), 5 tadan va 3850 belgidan oshmaydigan qilib birlashtiramiz
+        val sep = "\n\n────────────\n\n"
+        val batches = ArrayList<List<CallItem>>()
+        if (pending.size > 10) {
+            var current = ArrayList<CallItem>()
+            var currentLen = 0
+            for (item in pending) {
+                val addLen = if (current.isEmpty()) item.text.length else sep.length + item.text.length
+                if (current.isNotEmpty() && (current.size >= 5 || currentLen + addLen > 3850)) {
+                    batches.add(current)
+                    current = ArrayList()
+                    currentLen = 0
+                }
+                current.add(item)
+                currentLen += if (current.size == 1) item.text.length else sep.length + item.text.length
+            }
+            if (current.isNotEmpty()) batches.add(current)
+        } else {
+            pending.forEach { batches.add(listOf(it)) }
+        }
         var retry = false
 
         for (batch in batches) {
             if (cancelRequested) break
-            val messageText = batch.joinToString("\n\n────────────\n\n") { it.text }
+            val rawText = batch.joinToString(sep) { it.text }
+            val messageText = if (rawText.length > 3950) rawText.take(3947) + "..." else rawText
 
             var sent = false
             var attempts = 0
@@ -186,7 +205,7 @@ object CallLogSync {
                     if (e.code == 429 && e.retryAfter in 1..20 && attempts < 2) {
                         sleepInterruptible((e.retryAfter + 1) * 1000L)
                     } else {
-                        store.lastCallError = "Qo'ng'iroq Telegram xatosi: ${e.message}"
+                        store.lastCallError = "Qo'ng'iroq Telegram xatosi: ${(e.message ?: "Xato").replace(token, "***")}"
                         if (e.code == 429) retry = true
                         break
                     }
@@ -194,7 +213,7 @@ object CallLogSync {
                     if (attempts < 2 && !cancelRequested) {
                         sleepInterruptible(2500L)
                     } else {
-                        store.lastCallError = "Qo'ng'iroq internet xatosi: ${e.message}"
+                        store.lastCallError = "Qo'ng'iroq internet xatosi: ${(e.message ?: "Xato").replace(token, "***")}"
                         retry = true
                         break
                     }

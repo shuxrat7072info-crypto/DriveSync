@@ -61,14 +61,16 @@ object ContactResolver {
     )
 
     private val TRAILING_TS_REGEX =
-        Regex("""[_\s-](?:202\d|2\d)(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[_\s-][012]\d[0-5]\d[0-5]\d$""")
+        Regex("""[_\s-](?:202\d|2\d)(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[_\s-](?:[01]\d|2[0-3])[0-5]\d[0-5]\d$""")
 
     private val RECORDING_START_TS_REGEX =
         Regex("""(?:^|[_\s-])(202\d|2\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\s-]([01]\d|2[0-3])([0-5]\d)([0-5]\d)(?:\D|$)""")
 
     fun sanitizeTopicTitle(raw: String): String {
         val cleaned = raw.replace(Regex("""[\r\n\t]+"""), " ").trim()
-        return if (cleaned.isEmpty()) "Noma'lum" else cleaned.take(120)
+        if (cleaned.isEmpty()) return "Noma'lum"
+        if (cleaned.length <= 120) return cleaned
+        return if (Character.isHighSurrogate(cleaned[119])) cleaned.take(119) else cleaned.take(120)
     }
 
     fun parseLabelFromFileName(fileName: String): String {
@@ -79,8 +81,9 @@ object ContactResolver {
                 break
             }
         }
+        // Avval oxiridagi "(1)" nusxa belgisini olib tashlaymiz, keyin sana-vaqtni kesamiz
+        base = base.replace(Regex("""\s*\(\d+\)$"""), "").trim()
         base = base.replace(TRAILING_TS_REGEX, "").trim()
-        // Ba'zi Samsung telefonlarda qo'shimcha "(1)" yoki bo'shliqlar qolib ketishi mumkin
         base = base.replace(Regex("""\s*\(\d+\)$"""), "").trim()
         return base
     }
@@ -151,7 +154,7 @@ object ContactResolver {
                 val durCol = cursor.getColumnIndex(CallLog.Calls.DURATION)
 
                 var count = 0
-                while (cursor.moveToNext() && count < 3000) {
+                while (cursor.moveToNext() && count < 5000) {
                     count++
                     val rawNum = if (numCol != -1 && !cursor.isNull(numCol)) cursor.getString(numCol).orEmpty().trim() else ""
                     val rawName = if (nameCol != -1 && !cursor.isNull(nameCol)) cursor.getString(nameCol).orEmpty().trim() else ""

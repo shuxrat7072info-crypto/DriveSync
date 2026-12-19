@@ -23,7 +23,7 @@ object GoogleDrive {
 
     private fun readBody(conn: HttpURLConnection): Pair<Int, String> {
         val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }?.trim() ?: ""
         return code to body
     }
@@ -33,8 +33,8 @@ object GoogleDrive {
         if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
             throw IllegalArgumentException("Drive URL https:// bilan boshlanishi shart")
         }
-        if (file.length() > 35L * 1024L * 1024L) {
-            throw IllegalArgumentException("Fayl 35 MB dan katta (Apps Script limiti)")
+        if (file.length() > 20L * 1024L * 1024L) {
+            throw IllegalArgumentException("Fayl 20 MB dan katta (Drive RAM/Apps Script limiti)")
         }
 
         val bytes = file.readBytes()
@@ -96,7 +96,7 @@ object GoogleDrive {
         if (body.startsWith("{")) {
             val json = JSONObject(body)
             if (json.optString("status") == "success" || json.has("fileId")) return
-            throw Exception("Drive xato: ${json.optString("message", body)}")
+            throw Exception("Drive xato: ${json.optString("message", body).take(180)}")
         } else if (body.contains("<html", ignoreCase = true)) {
             throw Exception("Drive ruxsati 'Anyone' qilib deploy qilinmagan")
         } else {

@@ -551,7 +551,6 @@ object AnalyticsSync {
         )
 
         var retry = false
-        var sentCount = 0
         val nowTimeFmt = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US)
 
         for ((type, lastSentKey, saveKey) in checks) {
@@ -564,9 +563,17 @@ object AnalyticsSync {
                 store.lastAnalyticsError = "Tahlil uchun Fayllar yoki Qo'ng'iroqlar ruxsati kerak"
                 return false
             }
+            if (stats.callReadError != null) {
+                store.lastAnalyticsError = stats.callReadError
+                continue
+            }
 
             if (stats.isEmpty()) {
-                saveKey(period.key)
+                // Agar qo'ng'iroq jurnali yoqilgan bo'lsa-yu, ruxsat hali berilmagan bo'lsa, ruxsat berilgach yuborish uchun kutamiz
+                val callsReady = stats.hasCallPermission || !store.callLogEnabled
+                if (callsReady && stats.hasStoragePermission) {
+                    saveKey(period.key)
+                }
                 continue
             }
 
@@ -581,15 +588,12 @@ object AnalyticsSync {
             }
 
             saveKey(period.key)
-            sentCount++
             store.lastAnalyticsError = ""
             store.lastAnalyticsInfo = "Oxirgi tahlil: ${period.title} (${nowTimeFmt.format(Date())})"
             if (!cancelRequested) sleepInterruptible(600L)
         }
 
-        if (sentCount == 0 && store.lastAnalyticsError.isNotEmpty() && !retry) {
-            // old error stays visible
-        } else if (store.lastAnalyticsInfo.isEmpty() && store.lastDailyReport.isNotEmpty()) {
+        if (store.lastAnalyticsInfo.isEmpty() && store.lastDailyReport.isNotEmpty()) {
             store.lastAnalyticsInfo = "Tahlil faol (kunlik/haftalik/oylik)"
         }
         return retry

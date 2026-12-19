@@ -30,6 +30,7 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -52,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var analyticsSendActive = false
 
+    private var lastOtpSentElapsed = 0L
+
     private val pickFolderLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -65,6 +68,8 @@ class MainActivity : AppCompatActivity() {
                         folderInputRef?.setText(rel)
                         toast("Papka tanlandi: $rel")
                     }
+                } else {
+                    toast("Faqat ichki xotiradagi papkani tanlang (yoki yo'lni qo'lda yozing)")
                 }
             } catch (_: Exception) {
             }
@@ -88,6 +93,13 @@ class MainActivity : AppCompatActivity() {
         store = Store(this)
         if (savedInstanceState != null) {
             unlocked = savedInstanceState.getBoolean("unlocked", false)
+            stopTime = savedInstanceState.getLong("stop_time", 0L)
+            val elapsedDiff = SystemClock.elapsedRealtime() - stopTime
+            if (store.hasPassword() && unlocked && stopTime > 0L &&
+                (elapsedDiff < 0L || elapsedDiff > 30_000L)
+            ) {
+                unlocked = false
+            }
         }
         showEntry()
     }
@@ -95,6 +107,7 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("unlocked", unlocked)
+        outState.putLong("stop_time", stopTime)
     }
 
     override fun onStop() {
@@ -106,8 +119,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        val elapsedDiff = SystemClock.elapsedRealtime() - stopTime
         if (!suppressNextLock && store.hasPassword() && unlocked && stopTime > 0 &&
-            SystemClock.elapsedRealtime() - stopTime > 30_000L
+            (elapsedDiff < 0L || elapsedDiff > 30_000L)
         ) {
             unlocked = false
             showEntry()
@@ -332,19 +346,31 @@ class MainActivity : AppCompatActivity() {
                     msg.text = "Bot Token yoki Shaxsiy Telegram ID kiritilmagan."
                     return@button
                 }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (lastOtpSentElapsed > 0L && nowElapsed - lastOtpSentElapsed < 30_000L) {
+                    val waitSec = ((30_000L - (nowElapsed - lastOtpSentElapsed)) / 1000L) + 1L
+                    msg.text = "Iltimos, qayta kod yuborishdan oldin $waitSec soniya kuting."
+                    return@button
+                }
+                lastOtpSentElapsed = nowElapsed
                 val code = (100000 + SecureRandom().nextInt(900000)).toString()
                 store.setSecret("rec_code", code)
                 store.setSecret("rec_exp", (System.currentTimeMillis() + 10 * 60_000).toString())
                 store.setSecret("rec_tries", "0")
                 msg.text = "Yuborilmoqda..."
                 Thread {
+                    var failed = false
                     val r = try {
                         Telegram.sendMessage(token, uid, "🔐 DriveSync tiklash kodi: $code\n⏱ 10 daqiqa amal qiladi.")
                         "Kod shaxsiy Telegramingizga yuborildi."
                     } catch (e: Exception) {
+                        failed = true
                         "Yuborib bo'lmadi: ${(e.message ?: "Xato").replace(token, "***")}"
                     }
-                    runOnUiThread { msg.text = r }
+                    runOnUiThread {
+                        if (failed) lastOtpSentElapsed = 0L
+                        if (!isFinishing && !isDestroyed) msg.text = r
+                    }
                 }.start()
             }
             val codeInput = input("6 xonali kod")
@@ -355,10 +381,15 @@ class MainActivity : AppCompatActivity() {
                 val exp = store.secret("rec_exp")?.toLongOrNull() ?: 0L
                 val tries = store.secret("rec_tries")?.toIntOrNull() ?: 0
                 if (saved == null || System.currentTimeMillis() > exp || tries >= 5) {
+                    store.removeSecret("rec_code")
+                    store.removeSecret("rec_exp")
+                    store.removeSecret("rec_tries")
                     msg.text = "Kod yo'q, muddati o'tgan yoki urinishlar tugagan. Yangi kod oling."
                     return@button
                 }
-                if (codeInput.text.toString().trim() != saved) {
+                val enteredBytes = codeInput.text.toString().trim().toByteArray(Charsets.UTF_8)
+                val savedBytes = saved.toByteArray(Charsets.UTF_8)
+                if (!MessageDigest.isEqual(enteredBytes, savedBytes)) {
                     store.setSecret("rec_tries", (tries + 1).toString())
                     msg.text = "Kod noto'g'ri."
                     return@button
@@ -449,7 +480,7 @@ class MainActivity : AppCompatActivity() {
             if (store.lastGroup2Error.isNotEmpty()) appendLine("2-guruh xato: ${store.lastGroup2Error}")
             if (store.lastAnalyticsError.isNotEmpty()) appendLine("Tahlil xato: ${store.lastAnalyticsError}")
             if (store.lastCallError.isNotEmpty()) append("Jurnal xato: ${store.lastCallError}")
-        }
+        }.trimEnd()
     }
 
     private fun showMain() {
@@ -584,7 +615,14 @@ class MainActivity : AppCompatActivity() {
                 if (c.isNotEmpty()) store.setSecret("chat_id", c) else store.removeSecret("chat_id")
                 if (g2.isNotEmpty()) store.setSecret("group2_chat_id", g2) else store.removeSecret("group2_chat_id")
                 if (u.isNotEmpty()) store.setSecret("user_id", u) else store.removeSecret("user_id")
-                if (ct.isNotEmpty()) store.setSecret("call_topic_id", ct) else store.removeSecret("call_topic_id")
+                if (ct.isNotEmpty()) {
+                    store.setSecret("call_topic_id", ct)
+                    if (ct != callTopic.text.toString().trim()) {
+                        callTopic.setText(ct)
+                    }
+                } else {
+                    store.removeSecret("call_topic_id")
+                }
                 if (d.isNotEmpty()) store.setSecret("drive_url", d) else store.removeSecret("drive_url")
 
                 store.folder = folder.text.toString().trim().ifEmpty { "Recordings/Call" }
@@ -631,7 +669,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     val r = parts.joinToString("\n")
-                    runOnUiThread { toast(r) }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) toast(r)
+                    }
                 }.start()
             }
 
@@ -681,8 +721,10 @@ class MainActivity : AppCompatActivity() {
                                 analyticsSendActive = false
                             }
                             runOnUiThread {
-                                refreshStatus()
-                                toast(res)
+                                if (!isFinishing && !isDestroyed) {
+                                    refreshStatus()
+                                    toast(res)
+                                }
                             }
                         }.start()
                     }
@@ -694,7 +736,20 @@ class MainActivity : AppCompatActivity() {
             button("1) Fayllarga ruxsat berish") { openAllFilesSettings() }
             button("2) Batareya sozlamasi (Cheklanmagan qiling)") {
                 suppressNextLock = true
-                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (_: Exception) {
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (_: Exception) {
+                        toast("Sozlamalarni ochib bo'lmadi")
+                    }
+                }
             }
             button("3) Qo'ng'iroqlar jurnaliga ruxsat berish") {
                 suppressNextLock = true
@@ -707,15 +762,21 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(8), 0, dp(8))
             }
             addView(auto)
+            var revertingAuto = false
             auto.setOnCheckedChangeListener { _, on ->
+                if (revertingAuto) return@setOnCheckedChangeListener
                 if (on) {
                     if (!save()) {
+                        revertingAuto = true
                         auto.isChecked = false
+                        revertingAuto = false
                         return@setOnCheckedChangeListener
                     }
                     if (!Environment.isExternalStorageManager()) {
                         toast("Avval fayllarga ruxsat bering")
+                        revertingAuto = true
                         auto.isChecked = false
+                        revertingAuto = false
                         return@setOnCheckedChangeListener
                     }
                     if (store.callLogEnabled && !hasCallLogPermission()) {
@@ -785,11 +846,13 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             manualSyncActive = false
                             uiHandler.removeCallbacks(ticker)
-                            scanBtn.isEnabled = true
-                            scanBtn.text = "Hozir skanerlash va yuborish"
-                            scanBtn.setBackgroundColor(Color.parseColor("#1565C0"))
-                            refreshStatus()
-                            toast("Tekshiruv tugadi")
+                            if (!isFinishing && !isDestroyed) {
+                                scanBtn.isEnabled = true
+                                scanBtn.text = "Hozir skanerlash va yuborish"
+                                scanBtn.setBackgroundColor(Color.parseColor("#1565C0"))
+                                refreshStatus()
+                                toast("Tekshiruv tugadi")
+                            }
                         }
                     }
                 }.start()

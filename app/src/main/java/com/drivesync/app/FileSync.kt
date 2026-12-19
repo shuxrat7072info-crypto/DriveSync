@@ -3,9 +3,9 @@ package com.drivesync.app
 import android.content.Context
 import android.os.Environment
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -35,21 +35,17 @@ object FileSync {
     private fun dayName(millis: Long): String =
         SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date(millis))
 
+    private fun redact(msg: String?, secret: String?): String {
+        val base = msg ?: "Xato"
+        return if (!secret.isNullOrBlank()) base.replace(secret, "***") else base
+    }
+
     internal fun resolveTimeMs(file: File): Long {
         val rawMod = file.lastModified()
         if (rawMod >= 946684800000L) return rawMod // 2000-01-01 dan katta haqiqiy sana
 
         // Agar tizim sanasi bo'sh bo'lsa, Samsung fayl nomidan (_YYMMDD_HHMMSS) olish
-        val match = Regex("""(?:^|[_\s-])(2\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\s-]([01]\d|2[0-3])([0-5]\d)([0-5]\d)""")
-            .find(file.name)
-        if (match != null) {
-            val (y, m, d, h, mi, s) = match.destructured
-            return Calendar.getInstance().apply {
-                set(2000 + y.toInt(), m.toInt() - 1, d.toInt(), h.toInt(), mi.toInt(), s.toInt())
-                set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-        }
-        return rawMod
+        return ContactResolver.parseStartTimeFromFileName(file.name) ?: rawMod
     }
 
     private fun ensureTopic(store: Store, token: String, chat: String, name: String): Long {
@@ -154,9 +150,19 @@ object FileSync {
 
         val contactIndex = if (useTg2) ContactResolver.buildIndex(ctx) else null
 
+        val oversizedTg = if (useTg || useTg2) {
+            eligible.count { (f, _) -> f.length() > MAX_BYTES }
+        } else {
+            0
+        }
+
         val newest = allAudio.lastOrNull()
         val newestTxt = if (newest != null) "${newest.first.name} (${dayName(newest.second)})" else "yo'q"
-        store.lastInfo = "Jami: ${allAudio.size} ta | Mos: ${eligible.size} ta | Yangi: ${pending.size} ta\nOxirgi: $newestTxt"
+        store.lastInfo = buildString {
+            append("Jami: ${allAudio.size} ta | Mos: ${eligible.size} ta | Yangi: ${pending.size} ta")
+            if (oversizedTg > 0) append(" | 50MB+: $oversizedTg ta")
+            append("\nOxirgi: $newestTxt")
+        }
         if (useTg2) {
             val g2Pending = eligible.count { (f, _) ->
                 val key = "${f.absolutePath}|${f.length()}"
@@ -178,7 +184,7 @@ object FileSync {
                 store.lastInfo = "Foydalanuvchi tomonidan to'xtatildi ($batchCount ta yuborildi)."
                 break
             }
-            if (f.length() <= 0L) continue
+            if (!f.isFile || f.length() <= 0L) continue
 
             val key = "${f.absolutePath}|${f.length()}"
             var tgDone = !useTg || f.length() > MAX_BYTES || key in sentTg
@@ -186,10 +192,6 @@ object FileSync {
             var driveDone = !useDrive || key in sentDrive
             val didGroup1OrDriveWork = !tgDone || !driveDone
             var tg1MsgId: Long? = null
-
-            if ((useTg && key !in sentTg || useTg2 && key !in sentTg2) && f.length() > MAX_BYTES) {
-                store.lastError = "${f.name}: 50 MB dan katta (Telegram limiti)"
-            }
 
             // 1. 1-guruhga (sana bo'yicha) yuborish
             if (!tgDone && token != null && chat != null) {
@@ -222,15 +224,24 @@ object FileSync {
                         if (e.code == 429 && e.retryAfter in 1..20 && attempts < 2) {
                             sleepInterruptible((e.retryAfter + 1) * 1000L)
                         } else {
-                            store.lastError = "Telegram: ${e.message}"
+                            store.lastError = "Telegram: ${redact(e.message, token)}"
                             if (e.code == 429) retry = true
+                            break
+                        }
+                    } catch (e: FileNotFoundException) {
+                        if (!f.exists()) break
+                        if (attempts < 2 && !cancelRequested) {
+                            sleepInterruptible(2500L)
+                        } else {
+                            store.lastError = "Internet xatosi: ${redact(e.message, token)}"
+                            retry = true
                             break
                         }
                     } catch (e: IOException) {
                         if (attempts < 2 && !cancelRequested) {
                             sleepInterruptible(2500L)
                         } else {
-                            store.lastError = "Internet xatosi: ${e.message}"
+                            store.lastError = "Internet xatosi: ${redact(e.message, token)}"
                             retry = true
                             break
                         }
@@ -249,16 +260,25 @@ object FileSync {
                         sentDrive.add(key)
                         store.saveSentDrive(sentDrive)
                         driveDone = true
+                    } catch (e: FileNotFoundException) {
+                        if (!f.exists()) break
+                        if (attempts < 2 && !cancelRequested) {
+                            sleepInterruptible(2500L)
+                        } else {
+                            store.lastError = "Drive internet xatosi: ${redact(e.message, driveUrl)}"
+                            retry = true
+                            break
+                        }
                     } catch (e: IOException) {
                         if (attempts < 2 && !cancelRequested) {
                             sleepInterruptible(2500L)
                         } else {
-                            store.lastError = "Drive internet xatosi: ${e.message}"
+                            store.lastError = "Drive internet xatosi: ${redact(e.message, driveUrl)}"
                             retry = true
                             break
                         }
                     } catch (e: Exception) {
-                        store.lastError = "${e.message}"
+                        store.lastError = redact(e.message, driveUrl)
                         break
                     }
                 }
@@ -333,11 +353,21 @@ object FileSync {
                             }
                             break
                         }
+                    } catch (e: FileNotFoundException) {
+                        if (!f.exists()) break
+                        if (attempts < 2 && !cancelRequested) {
+                            sleepInterruptible(2500L)
+                        } else {
+                            store.lastGroup2Error = "2-guruh internet xatosi: ${redact(e.message, token)}"
+                            retryGroup2 = true
+                            group2Blocked = true
+                            break
+                        }
                     } catch (e: IOException) {
                         if (attempts < 2 && !cancelRequested) {
                             sleepInterruptible(2500L)
                         } else {
-                            store.lastGroup2Error = "2-guruh internet xatosi: ${(e.message ?: "Xato").replace(token, "***")}"
+                            store.lastGroup2Error = "2-guruh internet xatosi: ${redact(e.message, token)}"
                             retryGroup2 = true
                             group2Blocked = true
                             break

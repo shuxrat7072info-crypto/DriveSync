@@ -13,6 +13,13 @@ import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 
 class ScanWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
+    override fun onStopped() {
+        FileSync.stop()
+        CallLogSync.stop()
+        AnalyticsSync.stop()
+        super.onStopped()
+    }
+
     override fun doWork(): Result {
         val store = Store(applicationContext)
         val retryAudio = try {
@@ -21,16 +28,24 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             store.lastError = "Kutilmagan audio xato: ${e.message}"
             false
         }
-        val retryCalls = try {
-            CallLogSync.run(applicationContext)
-        } catch (e: Exception) {
-            store.lastCallError = "Kutilmagan jurnal xato: ${e.message}"
+        val retryCalls = if (!isStopped && store.enabled) {
+            try {
+                CallLogSync.run(applicationContext)
+            } catch (e: Exception) {
+                store.lastCallError = "Kutilmagan jurnal xato: ${e.message}"
+                false
+            }
+        } else {
             false
         }
-        val retryAnalytics = try {
-            AnalyticsSync.runAuto(applicationContext)
-        } catch (e: Exception) {
-            store.lastAnalyticsError = "Kutilmagan tahlil xato: ${e.message}"
+        val retryAnalytics = if (!isStopped && store.enabled) {
+            try {
+                AnalyticsSync.runAuto(applicationContext)
+            } catch (e: Exception) {
+                store.lastAnalyticsError = "Kutilmagan tahlil xato: ${e.message}"
+                false
+            }
+        } else {
             false
         }
         return if (retryAudio || retryCalls || retryAnalytics) Result.retry() else Result.success()

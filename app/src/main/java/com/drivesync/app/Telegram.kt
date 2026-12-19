@@ -31,8 +31,11 @@ object Telegram {
 
     private fun readResponse(conn: HttpURLConnection, token: String): JSONObject {
         val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-        val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        if (text.isBlank()) {
+            throw ApiException(code, "Bo'sh javob (HTTP $code)")
+        }
         val json = try {
             JSONObject(text)
         } catch (_: Exception) {
@@ -126,7 +129,7 @@ object Telegram {
                 }
                 field("title", file.nameWithoutExtension)
                 field("caption", caption)
-                val safeName = file.name.replace("\"", "'").replace("\r", "").replace("\n", "")
+                val safeName = file.name.replace("\"", "'").replace("\\", "_").replace("\r", "").replace("\n", "")
                 w("--$boundary\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"$safeName\"\r\nContent-Type: $mime\r\n\r\n")
                 FileInputStream(file).use { it.copyTo(out) }
                 w("\r\n--$boundary--\r\n")
