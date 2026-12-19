@@ -79,8 +79,28 @@ object Telegram {
         return json.getJSONObject("result").getLong("message_thread_id")
     }
 
-    /** Audio faylni to'g'ridan-to'g'ri oqim bilan yuboradi. */
-    fun sendAudio(token: String, chatId: String, threadId: Long?, file: File, fileTimeMs: Long) {
+    /** Xabarni bir guruhdan ikkinchi guruhga trafiksiz (server ichida) nusxa qiladi. */
+    fun copyMessage(
+        token: String,
+        chatId: String,
+        fromChatId: String,
+        messageId: Long,
+        threadId: Long? = null
+    ): Long {
+        val params = mutableMapOf(
+            "chat_id" to chatId,
+            "from_chat_id" to fromChatId,
+            "message_id" to messageId.toString()
+        )
+        if (threadId != null && threadId > 0L) {
+            params["message_thread_id"] = threadId.toString()
+        }
+        val json = postForm(token, "copyMessage", params)
+        return json.getJSONObject("result").getLong("message_id")
+    }
+
+    /** Audio faylni to'g'ridan-to'g'ri oqim bilan yuboradi va message_id qaytaradi. */
+    fun sendAudio(token: String, chatId: String, threadId: Long?, file: File, fileTimeMs: Long): Long {
         val boundary = "----ovoz" + System.currentTimeMillis()
         val conn = url(token, "sendAudio").openConnection() as HttpURLConnection
         try {
@@ -111,7 +131,8 @@ object Telegram {
                 FileInputStream(file).use { it.copyTo(out) }
                 w("\r\n--$boundary--\r\n")
             }
-            readResponse(conn, token)
+            val json = readResponse(conn, token)
+            return json.getJSONObject("result").getLong("message_id")
         } finally {
             conn.disconnect()
         }

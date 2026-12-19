@@ -12,7 +12,7 @@ import java.util.Locale
 /** Papkani skaner qilib, yangi audio fayllarni Telegram va Google Drive'ga yuboradi. */
 object FileSync {
     private const val MAX_BYTES = 50L * 1024 * 1024 // Telegram Bot API chegarasi: 50 MB
-    private val EXTENSIONS = setOf("m4a", "mp3", "amr", "aac", "3ga", "ogg", "wav", "opus")
+    internal val EXTENSIONS = setOf("m4a", "mp3", "amr", "aac", "3ga", "ogg", "wav", "opus")
 
     @Volatile
     private var cancelRequested = false
@@ -35,7 +35,7 @@ object FileSync {
     private fun dayName(millis: Long): String =
         SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date(millis))
 
-    private fun resolveTimeMs(file: File): Long {
+    internal fun resolveTimeMs(file: File): Long {
         val rawMod = file.lastModified()
         if (rawMod >= 946684800000L) return rawMod // 2000-01-01 dan katta haqiqiy sana
 
@@ -61,6 +61,31 @@ object FileSync {
         return id
     }
 
+    private fun ensureGroup2Topic(
+        store: Store,
+        token: String,
+        group2: String,
+        target: ContactResolver.TopicTarget
+    ): Pair<Long, String> {
+        val primaryKey = "$group2|${target.topicKey}"
+        val existingPrimary = store.topic(primaryKey)
+        if (existingPrimary > 0L) return existingPrimary to primaryKey
+
+        if (target.fallbackNameKey != null) {
+            val fallbackKey = "$group2|${target.fallbackNameKey}"
+            val existingFallback = store.topic(fallbackKey)
+            if (existingFallback > 0L) {
+                // Eski nomli Topic'ni raqamli kalitga bog'lab qo'yamiz (dublikat Topic ochilmasin)
+                store.setTopic(primaryKey, existingFallback)
+                return existingFallback to fallbackKey
+            }
+        }
+
+        val id = Telegram.createTopic(token, group2, target.topicTitle)
+        store.setTopic(primaryKey, id)
+        return id to primaryKey
+    }
+
     /** true qaytarsa — WorkManager keyinroq qayta urinadi (internet uzilgan va h.k.). */
     @Synchronized
     fun run(ctx: Context): Boolean {
@@ -68,12 +93,21 @@ object FileSync {
         val store = Store(ctx)
         val token = store.secret("token")?.trim()
         val chat = store.secret("chat_id")?.trim()
+        val group2Raw = store.secret("group2_chat_id")?.trim() ?: ""
         val driveUrl = store.secret("drive_url")?.trim() ?: ""
 
         val useTg = !token.isNullOrBlank() && !chat.isNullOrBlank()
         val useDrive = driveUrl.isNotBlank()
+        val group2SameAs1 = group2Raw.isNotEmpty() && group2Raw == chat
+        val useTg2 = !token.isNullOrBlank() && group2Raw.isNotBlank() && !group2SameAs1
 
-        if (!useTg && !useDrive) {
+        if (group2SameAs1) {
+            store.lastGroup2Error = "2-guruh ID 1-guruh ID dan farq qilishi kerak"
+        } else if (!useTg2) {
+            store.lastGroup2Error = ""
+        }
+
+        if (!useTg && !useDrive && !useTg2) {
             store.lastError = "Telegram yoki Google Drive sozlanmagan"
             return false
         }
@@ -108,20 +142,36 @@ object FileSync {
         }
 
         val sentTg = store.loadSentTg()
+        val sentTg2 = store.loadSentTg2()
         val sentDrive = store.loadSentDrive()
 
         val pending = eligible.filter { (f, _) ->
             val key = "${f.absolutePath}|${f.length()}"
-            (useTg && f.length() <= MAX_BYTES && key !in sentTg) || (useDrive && key !in sentDrive)
+            (useTg && f.length() <= MAX_BYTES && key !in sentTg) ||
+                (useTg2 && f.length() <= MAX_BYTES && key !in sentTg2) ||
+                (useDrive && key !in sentDrive)
         }
+
+        val contactIndex = if (useTg2) ContactResolver.buildIndex(ctx) else null
 
         val newest = allAudio.lastOrNull()
         val newestTxt = if (newest != null) "${newest.first.name} (${dayName(newest.second)})" else "yo'q"
         store.lastInfo = "Jami: ${allAudio.size} ta | Mos: ${eligible.size} ta | Yangi: ${pending.size} ta\nOxirgi: $newestTxt"
+        if (useTg2) {
+            val g2Pending = eligible.count { (f, _) ->
+                val key = "${f.absolutePath}|${f.length()}"
+                f.length() <= MAX_BYTES && key !in sentTg2
+            }
+            store.lastGroup2Info = "2-guruh: yangi $g2Pending ta | jami yuborilgan ${store.sentGroup2Total} ta"
+            store.lastGroup2Error = ""
+        }
 
         var retry = false
+        var retryGroup2 = false
         store.lastError = ""
         var batchCount = 0
+        var group2BatchCount = 0
+        var group2Blocked = false
 
         for ((f, timeMs) in pending) {
             if (cancelRequested) {
@@ -132,13 +182,16 @@ object FileSync {
 
             val key = "${f.absolutePath}|${f.length()}"
             var tgDone = !useTg || f.length() > MAX_BYTES || key in sentTg
+            var tg2Done = !useTg2 || f.length() > MAX_BYTES || key in sentTg2
             var driveDone = !useDrive || key in sentDrive
+            val didGroup1OrDriveWork = !tgDone || !driveDone
+            var tg1MsgId: Long? = null
 
-            if (useTg && f.length() > MAX_BYTES && key !in sentTg) {
+            if ((useTg && key !in sentTg || useTg2 && key !in sentTg2) && f.length() > MAX_BYTES) {
                 store.lastError = "${f.name}: 50 MB dan katta (Telegram limiti)"
             }
 
-            // 1. Telegramga yuborish
+            // 1. 1-guruhga (sana bo'yicha) yuborish
             if (!tgDone && token != null && chat != null) {
                 var attempts = 0
                 while (!tgDone && !cancelRequested && attempts < 2) {
@@ -150,7 +203,7 @@ object FileSync {
                             threadId = ensureTopic(store, token, chat, topicTitle)
                         }
 
-                        try {
+                        tg1MsgId = try {
                             Telegram.sendAudio(token, chat, threadId, f, timeMs)
                         } catch (e: Telegram.ApiException) {
                             // Agar guruhdagi Topic o'chirilgan bo'lsa, qayta ochamiz
@@ -212,9 +265,85 @@ object FileSync {
                 if (retry) break
             }
 
-            if (tgDone && driveDone) {
+            if (didGroup1OrDriveWork && tgDone && driveDone) {
                 batchCount++
                 store.sentTotal = store.sentTotal + 1
+            }
+
+            // 3. 2-guruhga (faqat audio, Nom + raqam Topic) yuborish — mustaqil xato himoyasi bilan
+            if (!tg2Done && !group2Blocked && !cancelRequested && token != null && contactIndex != null) {
+                val target = ContactResolver.resolve(f.name, timeMs, contactIndex)
+                var attempts = 0
+                while (!tg2Done && !cancelRequested && attempts < 2) {
+                    attempts++
+                    try {
+                        var (thread2Id, usedKey) = ensureGroup2Topic(store, token, group2Raw, target)
+
+                        fun sendOrCopy(targetThread: Long) {
+                            val canCopy = tg1MsgId != null && !chat.isNullOrBlank()
+                            if (canCopy) {
+                                try {
+                                    Telegram.copyMessage(token, group2Raw, chat!!, tg1MsgId!!, targetThread)
+                                    return
+                                } catch (e: Telegram.ApiException) {
+                                    val msg = e.message?.lowercase(Locale.ROOT) ?: ""
+                                    val isCopyIssue = e.code == 400 &&
+                                        !msg.contains("thread") &&
+                                        !msg.contains("chat not found") &&
+                                        (msg.contains("copy") || msg.contains("message"))
+                                    if (!isCopyIssue) throw e
+                                }
+                            }
+                            Telegram.sendAudio(token, group2Raw, targetThread, f, timeMs)
+                        }
+
+                        try {
+                            sendOrCopy(thread2Id)
+                        } catch (e: Telegram.ApiException) {
+                            if (e.code == 400 && e.message?.contains("thread", ignoreCase = true) == true) {
+                                store.removeTopic("$group2Raw|${target.topicKey}")
+                                if (usedKey != "$group2Raw|${target.topicKey}") {
+                                    store.removeTopic(usedKey)
+                                }
+                                target.fallbackNameKey?.let { store.removeTopic("$group2Raw|$it") }
+                                val recreated = ensureGroup2Topic(store, token, group2Raw, target)
+                                thread2Id = recreated.first
+                                sendOrCopy(thread2Id)
+                            } else {
+                                throw e
+                            }
+                        }
+
+                        sentTg2.add(key)
+                        store.saveSentTg2(sentTg2)
+                        store.sentGroup2Total = store.sentGroup2Total + 1
+                        group2BatchCount++
+                        tg2Done = true
+                    } catch (e: Telegram.ApiException) {
+                        if (e.code == 429 && e.retryAfter in 1..20 && attempts < 2) {
+                            sleepInterruptible((e.retryAfter + 1) * 1000L)
+                        } else {
+                            store.lastGroup2Error = "2-guruh Telegram: ${(e.message ?: "Xato").replace(token, "***")}"
+                            if (e.code == 429) {
+                                retryGroup2 = true
+                                group2Blocked = true
+                            } else if (e.code == 400 || e.code == 403 || e.code == 401) {
+                                // Guruh ID/ruxsat xatosida qolgan fayllarni behuda urinib o'tirmaymiz
+                                group2Blocked = true
+                            }
+                            break
+                        }
+                    } catch (e: IOException) {
+                        if (attempts < 2 && !cancelRequested) {
+                            sleepInterruptible(2500L)
+                        } else {
+                            store.lastGroup2Error = "2-guruh internet xatosi: ${(e.message ?: "Xato").replace(token, "***")}"
+                            retryGroup2 = true
+                            group2Blocked = true
+                            break
+                        }
+                    }
+                }
             }
 
             if (!cancelRequested) {
@@ -222,7 +351,11 @@ object FileSync {
             }
         }
 
+        if (useTg2) {
+            store.lastGroup2Info = "2-guruh: shu safar $group2BatchCount ta | jami ${store.sentGroup2Total} ta"
+        }
+
         store.lastScan = System.currentTimeMillis()
-        return retry
+        return retry || retryGroup2
     }
 }

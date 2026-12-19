@@ -14,14 +14,26 @@ import java.util.concurrent.TimeUnit
 
 class ScanWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
-        return try {
-            val retryAudio = FileSync.run(applicationContext)
-            val retryCalls = CallLogSync.run(applicationContext)
-            if (retryAudio || retryCalls) Result.retry() else Result.success()
+        val store = Store(applicationContext)
+        val retryAudio = try {
+            FileSync.run(applicationContext)
         } catch (e: Exception) {
-            Store(applicationContext).lastError = "Kutilmagan xato: ${e.message}"
-            Result.success()
+            store.lastError = "Kutilmagan audio xato: ${e.message}"
+            false
         }
+        val retryCalls = try {
+            CallLogSync.run(applicationContext)
+        } catch (e: Exception) {
+            store.lastCallError = "Kutilmagan jurnal xato: ${e.message}"
+            false
+        }
+        val retryAnalytics = try {
+            AnalyticsSync.runAuto(applicationContext)
+        } catch (e: Exception) {
+            store.lastAnalyticsError = "Kutilmagan tahlil xato: ${e.message}"
+            false
+        }
+        return if (retryAudio || retryCalls || retryAnalytics) Result.retry() else Result.success()
     }
 }
 
@@ -59,6 +71,7 @@ object Jobs {
     fun disable(ctx: Context) {
         FileSync.stop()
         CallLogSync.stop()
+        AnalyticsSync.stop()
         WorkManager.getInstance(ctx.applicationContext).cancelUniqueWork(PERIODIC_NAME)
     }
 }

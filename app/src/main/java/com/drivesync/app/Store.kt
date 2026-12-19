@@ -47,6 +47,10 @@ class Store(ctx: Context) {
         get() = p.getBoolean("call_log_enabled", true)
         set(v) { p.edit().putBoolean("call_log_enabled", v).apply() }
 
+    var analyticsEnabled: Boolean
+        get() = p.getBoolean("analytics_enabled", true)
+        set(v) { p.edit().putBoolean("analytics_enabled", v).apply() }
+
     var biometric: Boolean
         get() = p.getBoolean("biometric", true)
         set(v) { p.edit().putBoolean("biometric", v).apply() }
@@ -86,6 +90,38 @@ class Store(ctx: Context) {
     var lastCallError: String
         get() = p.getString("last_call_error", "") ?: ""
         set(v) { p.edit().putString("last_call_error", v).apply() }
+
+    var sentGroup2Total: Int
+        get() = p.getInt("sent_group2_total", 0)
+        set(v) { p.edit().putInt("sent_group2_total", v).apply() }
+
+    var lastGroup2Info: String
+        get() = p.getString("last_group2_info", "") ?: ""
+        set(v) { p.edit().putString("last_group2_info", v).apply() }
+
+    var lastGroup2Error: String
+        get() = p.getString("last_group2_error", "") ?: ""
+        set(v) { p.edit().putString("last_group2_error", v).apply() }
+
+    var lastDailyReport: String
+        get() = p.getString("last_daily_report", "") ?: ""
+        set(v) { p.edit().putString("last_daily_report", v).apply() }
+
+    var lastWeeklyReport: String
+        get() = p.getString("last_weekly_report", "") ?: ""
+        set(v) { p.edit().putString("last_weekly_report", v).apply() }
+
+    var lastMonthlyReport: String
+        get() = p.getString("last_monthly_report", "") ?: ""
+        set(v) { p.edit().putString("last_monthly_report", v).apply() }
+
+    var lastAnalyticsInfo: String
+        get() = p.getString("last_analytics_info", "") ?: ""
+        set(v) { p.edit().putString("last_analytics_info", v).apply() }
+
+    var lastAnalyticsError: String
+        get() = p.getString("last_analytics_error", "") ?: ""
+        set(v) { p.edit().putString("last_analytics_error", v).apply() }
 
     // ---- Parol (PBKDF2WithHmacSHA256) ----
     fun hasPassword(): Boolean = p.contains("pw_hash")
@@ -142,6 +178,15 @@ class Store(ctx: Context) {
     @Synchronized
     fun saveSentCalls(s: Set<String>) {
         p.edit().putStringSet("sent_calls", HashSet(s)).apply()
+    }
+
+    // ---- 2-guruhga (raqamlar bo'yicha) yuborilgan audiolar ----
+    @Synchronized
+    fun loadSentTg2(): MutableSet<String> = HashSet(p.getStringSet("sent_tg2", emptySet()) ?: emptySet())
+
+    @Synchronized
+    fun saveSentTg2(s: Set<String>) {
+        p.edit().putStringSet("sent_tg2", HashSet(s)).apply()
     }
 
     // ---- Topic ID'lar ----

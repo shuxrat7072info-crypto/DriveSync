@@ -24,6 +24,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.biometric.BiometricManager
@@ -47,6 +48,9 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var manualSyncActive = false
+
+    @Volatile
+    private var analyticsSendActive = false
 
     private val pickFolderLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -433,9 +437,17 @@ class MainActivity : AppCompatActivity() {
                     if (store.lastScan > 0) fmt.format(Date(store.lastScan)) else "hali bo'lmagan"
             )
             appendLine("Yuborilgan audiolar: ${store.sentTotal} ta | Qo'ng'iroqlar: ${store.sentCallsTotal} ta")
+            val hasGroup2 = !store.secret("group2_chat_id").isNullOrBlank()
+            if (hasGroup2 || store.sentGroup2Total > 0) {
+                appendLine("2-guruh audiolar: ${store.sentGroup2Total} ta")
+            }
             if (store.lastInfo.isNotEmpty()) appendLine(store.lastInfo)
+            if (store.lastGroup2Info.isNotEmpty()) appendLine(store.lastGroup2Info)
             if (store.lastCallInfo.isNotEmpty()) appendLine(store.lastCallInfo)
+            if (store.lastAnalyticsInfo.isNotEmpty()) appendLine(store.lastAnalyticsInfo)
             if (store.lastError.isNotEmpty()) appendLine("Audio xato: ${store.lastError}")
+            if (store.lastGroup2Error.isNotEmpty()) appendLine("2-guruh xato: ${store.lastGroup2Error}")
+            if (store.lastAnalyticsError.isNotEmpty()) appendLine("Tahlil xato: ${store.lastAnalyticsError}")
             if (store.lastCallError.isNotEmpty()) append("Jurnal xato: ${store.lastCallError}")
         }
     }
@@ -477,7 +489,8 @@ class MainActivity : AppCompatActivity() {
 
             section("2. Telegram va Google Drive (Yashirin)")
             val token = input("Bot token", secret = true, value = store.secret("token") ?: "")
-            val chat = input("Guruh / Kanal chat ID", secret = true, value = store.secret("chat_id") ?: "")
+            val chat = input("1-guruh / Kanal chat ID (sana bo'yicha)", secret = true, value = store.secret("chat_id") ?: "")
+            val group2 = input("2-guruh Chat ID (raqamlar bo'yicha, ixtiyoriy)", secret = true, value = store.secret("group2_chat_id") ?: "")
             val user = input("Shaxsiy Telegram ID (tiklash uchun)", secret = true, value = store.secret("user_id") ?: "")
             val callTopic = input(
                 "Qo'ng'iroqlar jurnali Topic ID (bo'sh = General)",
@@ -497,7 +510,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 }
-                listOf(token, chat, user, callTopic, drive).forEach { field ->
+                listOf(token, chat, group2, user, callTopic, drive).forEach { field ->
                     field.inputType = mode
                     field.typeface = Typeface.DEFAULT
                     field.setSelection(field.text.length)
@@ -516,15 +529,26 @@ class MainActivity : AppCompatActivity() {
             }
             addView(callLogCb)
 
+            val analyticsCb = CheckBox(this@MainActivity).apply {
+                text = "2-guruhda '📊 Tahlil' Topic (kunlik/haftalik/oylik)"
+                isChecked = store.analyticsEnabled
+            }
+            addView(analyticsCb)
+
             fun save(): Boolean {
                 val t = token.text.toString().trim()
                 val c = chat.text.toString().trim()
+                val g2 = group2.text.toString().trim()
                 val u = user.text.toString().trim()
                 val ct = normalizeTopicIdInput(callTopic.text.toString())
                 val d = drive.text.toString().trim()
 
-                if ((t.isNotEmpty() && c.isEmpty()) || (t.isEmpty() && c.isNotEmpty())) {
-                    toast("Telegram Token va Guruh ID ikkalasi ham kiritilishi kerak")
+                if (t.isNotEmpty() && c.isEmpty() && g2.isEmpty()) {
+                    toast("Telegram Token va kamida bitta Guruh ID kiritilishi kerak")
+                    return false
+                }
+                if (t.isEmpty() && (c.isNotEmpty() || g2.isNotEmpty())) {
+                    toast("Guruh ID uchun Bot Token ham kiritilishi kerak")
                     return false
                 }
                 if (t.isEmpty() && d.isEmpty()) {
@@ -532,7 +556,15 @@ class MainActivity : AppCompatActivity() {
                     return false
                 }
                 if (c.isNotEmpty() && c.toLongOrNull() == null) {
-                    toast("Guruh ID raqam bo'lishi kerak")
+                    toast("1-guruh ID raqam bo'lishi kerak")
+                    return false
+                }
+                if (g2.isNotEmpty() && g2.toLongOrNull() == null) {
+                    toast("2-guruh ID raqam bo'lishi kerak")
+                    return false
+                }
+                if (g2.isNotEmpty() && c.isNotEmpty() && g2 == c) {
+                    toast("2-guruh ID 1-guruh ID dan farq qilishi kerak")
                     return false
                 }
                 if (u.isNotEmpty() && u.toLongOrNull() == null) {
@@ -550,6 +582,7 @@ class MainActivity : AppCompatActivity() {
 
                 if (t.isNotEmpty()) store.setSecret("token", t) else store.removeSecret("token")
                 if (c.isNotEmpty()) store.setSecret("chat_id", c) else store.removeSecret("chat_id")
+                if (g2.isNotEmpty()) store.setSecret("group2_chat_id", g2) else store.removeSecret("group2_chat_id")
                 if (u.isNotEmpty()) store.setSecret("user_id", u) else store.removeSecret("user_id")
                 if (ct.isNotEmpty()) store.setSecret("call_topic_id", ct) else store.removeSecret("call_topic_id")
                 if (d.isNotEmpty()) store.setSecret("drive_url", d) else store.removeSecret("drive_url")
@@ -557,6 +590,7 @@ class MainActivity : AppCompatActivity() {
                 store.folder = folder.text.toString().trim().ifEmpty { "Recordings/Call" }
                 store.useTopics = topicsCb.isChecked
                 store.callLogEnabled = callLogCb.isChecked
+                store.analyticsEnabled = analyticsCb.isChecked
                 return true
             }
 
@@ -570,18 +604,90 @@ class MainActivity : AppCompatActivity() {
 
             button("Test xabar yuborish") {
                 if (!save()) return@button
-                val t = store.secret("token") ?: return@button
-                val c = store.secret("chat_id") ?: return@button
+                val t = store.secret("token")
+                val c = store.secret("chat_id")
+                val g2 = store.secret("group2_chat_id")
+                if (t.isNullOrBlank() || (c.isNullOrBlank() && g2.isNullOrBlank())) {
+                    toast("Avval Bot Token va Guruh ID ni kiriting")
+                    return@button
+                }
                 val ct = store.secret("call_topic_id")?.toLongOrNull()?.takeIf { it > 0L }
                 Thread {
-                    val r = try {
-                        Telegram.sendMessage(t, c, "✅ DriveSync ulandi.", ct)
-                        if (ct != null) "Test xabar Topic #$ct ga yuborildi" else "Test xabar General ga yuborildi"
-                    } catch (e: Exception) {
-                        "Xato: ${(e.message ?: "Noma'lum").replace(t, "***")}"
+                    val parts = ArrayList<String>()
+                    if (!c.isNullOrBlank()) {
+                        try {
+                            Telegram.sendMessage(t, c, "✅ DriveSync ulandi.", ct)
+                            parts.add(if (ct != null) "1-guruh Topic #$ct ga yuborildi" else "1-guruh General ga yuborildi")
+                        } catch (e: Exception) {
+                            parts.add("1-guruh xato: ${(e.message ?: "Noma'lum").replace(t, "***")}")
+                        }
                     }
+                    if (!g2.isNullOrBlank()) {
+                        try {
+                            Telegram.sendMessage(t, g2, "✅ DriveSync 2-guruh ulandi.")
+                            parts.add("2-guruhga yuborildi")
+                        } catch (e: Exception) {
+                            parts.add("2-guruh xato: ${(e.message ?: "Noma'lum").replace(t, "***")}")
+                        }
+                    }
+                    val r = parts.joinToString("\n")
                     runOnUiThread { toast(r) }
                 }.start()
+            }
+
+            button("Tahlilni hozir yuborish (2-guruh)") {
+                if (!save()) return@button
+                if (store.secret("token").isNullOrBlank() || store.secret("group2_chat_id").isNullOrBlank()) {
+                    toast("Avval Bot Token va 2-guruh Chat ID ni kiriting")
+                    return@button
+                }
+                if (analyticsSendActive) {
+                    toast("Tahlil yuborilmoqda, kuting...")
+                    return@button
+                }
+                val options = arrayOf(
+                    "Bugungi tahlil",
+                    "Kechagi (kunlik) tahlil",
+                    "Shu haftalik tahlil",
+                    "O'tgan haftalik tahlil",
+                    "Shu oylik tahlil",
+                    "O'tgan oylik tahlil",
+                    "Barchasi (Kunlik + Haftalik + Oylik)"
+                )
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Qaysi tahlilni yuboramiz?")
+                    .setItems(options) { _, which ->
+                        val types = when (which) {
+                            0 -> listOf(AnalyticsSync.ReportType.TODAY)
+                            1 -> listOf(AnalyticsSync.ReportType.YESTERDAY)
+                            2 -> listOf(AnalyticsSync.ReportType.THIS_WEEK)
+                            3 -> listOf(AnalyticsSync.ReportType.LAST_WEEK)
+                            4 -> listOf(AnalyticsSync.ReportType.THIS_MONTH)
+                            5 -> listOf(AnalyticsSync.ReportType.LAST_MONTH)
+                            else -> listOf(
+                                AnalyticsSync.ReportType.YESTERDAY,
+                                AnalyticsSync.ReportType.LAST_WEEK,
+                                AnalyticsSync.ReportType.LAST_MONTH
+                            )
+                        }
+                        analyticsSendActive = true
+                        toast("Tahlil tayyorlanmoqda...")
+                        Thread {
+                            val res = try {
+                                AnalyticsSync.sendManual(applicationContext, types)
+                            } catch (e: Exception) {
+                                "Tahlil xatosi: ${e.message}"
+                            } finally {
+                                analyticsSendActive = false
+                            }
+                            runOnUiThread {
+                                refreshStatus()
+                                toast(res)
+                            }
+                        }.start()
+                    }
+                    .setNegativeButton("Bekor qilish", null)
+                    .show()
             }
 
             section("3. Ruxsatlar va Orqa fon (Har 20 daqiqada jim)")
@@ -629,6 +735,7 @@ class MainActivity : AppCompatActivity() {
                 if (manualSyncActive) {
                     FileSync.stop()
                     CallLogSync.stop()
+                    AnalyticsSync.stop()
                     scanBtn.isEnabled = false
                     scanBtn.text = "To'xtatilmoqda..."
                     return@button
@@ -665,6 +772,13 @@ class MainActivity : AppCompatActivity() {
                                 CallLogSync.run(applicationContext)
                             } catch (e: Exception) {
                                 store.lastCallError = "Jurnal xato: ${e.message}"
+                            }
+                        }
+                        if (!FileSync.isCancelled()) {
+                            try {
+                                AnalyticsSync.runAuto(applicationContext)
+                            } catch (e: Exception) {
+                                store.lastAnalyticsError = "Tahlil xato: ${e.message}"
                             }
                         }
                     } finally {
