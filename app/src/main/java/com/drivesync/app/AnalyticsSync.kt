@@ -37,6 +37,12 @@ object AnalyticsSync {
         val multiDay: Boolean
     )
 
+    private data class AutoCheck(
+        val type: ReportType,
+        val lastSentKey: String,
+        val saveKey: (String) -> Unit
+    )
+
     private data class ContactStat(
         var displayName: String,
         var phoneDisplay: String,
@@ -539,9 +545,9 @@ object AnalyticsSync {
         }
 
         val checks = listOf(
-            Triple(ReportType.YESTERDAY, store.lastDailyReport) { key: String -> store.lastDailyReport = key },
-            Triple(ReportType.LAST_WEEK, store.lastWeeklyReport) { key: String -> store.lastWeeklyReport = key },
-            Triple(ReportType.LAST_MONTH, store.lastMonthlyReport) { key: String -> store.lastMonthlyReport = key }
+            AutoCheck(ReportType.YESTERDAY, store.lastDailyReport, { key -> store.lastDailyReport = key }),
+            AutoCheck(ReportType.LAST_WEEK, store.lastWeeklyReport, { key -> store.lastWeeklyReport = key }),
+            AutoCheck(ReportType.LAST_MONTH, store.lastMonthlyReport, { key -> store.lastMonthlyReport = key })
         )
 
         var retry = false

@@ -22,7 +22,7 @@ object ContactResolver {
         val fallbackNameKey: String? = null
     )
 
-    private data class CallTiming(
+    data class CallTiming(
         val startMs: Long,
         val endMs: Long,
         val name: String,
